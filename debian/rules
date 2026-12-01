@@ -9,6 +9,12 @@ export CARGO_TARGET_DIR
 CARGO_HOME ?= $(CURDIR)/debian/cargo_home
 export CARGO_HOME
 
+# Ubuntu 22.04 and 24.04 have Rust 1.85 only as a versioned toolchain
+# (cargo-1.85 and rustc-1.85, the second choice in Build-Depends).
+ifneq (,$(wildcard /usr/lib/rust-1.85/bin/cargo))
+export PATH := /usr/lib/rust-1.85/bin:$(PATH)
+endif
+
 # Line tables give the -dbgsym package something to carry; dh_strip takes
 # them out of /usr/bin/rwm.
 export CARGO_PROFILE_RELEASE_DEBUG = line-tables-only
