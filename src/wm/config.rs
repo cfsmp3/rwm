@@ -1,8 +1,10 @@
 //! Drop-in configuration.
 //!
-//! Files named `*.toml` are read from three directories, in this order:
+//! Files named `*.toml` are read from four directories, in this order:
 //! the packages' `/usr/share/regolith/rwm/conf.d`, the administrator's
-//! `/etc/regolith/rwm/conf.d` and the user's
+//! `/etc/regolith/rwm/conf.d`, the session's
+//! `$XDG_RUNTIME_DIR/regolith/rwm/<wm>/conf.d` (`<wm>` is `i3` or `sway`;
+//! written for the current login by the session itself) and the user's
 //! `$XDG_CONFIG_HOME/regolith/rwm/conf.d` (`~/.config` when `XDG_CONFIG_HOME`
 //! is unset). A file in a later directory replaces the file of the same name
 //! in an earlier one; the remaining files are applied in name order, so a
@@ -71,9 +73,17 @@ pub struct FocusConfig {
     pub stay_in_workspace: bool,
 }
 
-/// The configuration directories, lowest precedence first.
-pub fn directories() -> Vec<PathBuf> {
+/// The session's drop-in directory for window manager `wm` (`i3` or
+/// `sway`), under the runtime directory.
+pub fn session_dir(runtime_dir: &Path, wm: &str) -> PathBuf {
+    runtime_dir.join("regolith/rwm").join(wm).join("conf.d")
+}
+
+/// The configuration directories, lowest precedence first; `session` is
+/// the session's directory, once the window manager is known.
+pub fn directories(session: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = SYSTEM_DIRS.iter().map(PathBuf::from).collect();
+    dirs.extend(session.map(Path::to_path_buf));
     if let Some(base) = user_config_home() {
         dirs.push(base.join(USER_DIR));
     }
@@ -97,9 +107,10 @@ fn user_config_home() -> Option<PathBuf> {
 }
 
 impl Config {
-    /// Reads the drop-ins from the standard directories.
-    pub fn load() -> Config {
-        Config::load_from(&directories())
+    /// Reads the drop-ins from the standard directories, with the
+    /// session's directory `session` when it is known.
+    pub fn load(session: Option<&Path>) -> Config {
+        Config::load_from(&directories(session))
     }
 
     /// Reads the drop-ins from `dirs`, lowest precedence first.
@@ -303,6 +314,44 @@ mod tests {
                 clipboard: ClipboardConfig::default(),
             }
         );
+    }
+
+    #[test]
+    fn the_session_directory_sits_between_the_system_and_the_user() {
+        let scratch = Scratch::new("session");
+        let runtime = scratch.0.join("run");
+        let session = session_dir(&runtime, "i3");
+        assert_eq!(session, runtime.join("regolith/rwm/i3/conf.d"));
+        let dirs = directories(Some(&session));
+        let system: Vec<PathBuf> = SYSTEM_DIRS.iter().map(PathBuf::from).collect();
+        assert_eq!(dirs[..2], system[..]);
+        assert_eq!(dirs[2], session);
+        assert_eq!(dirs.len(), 4);
+        assert!(dirs[3].ends_with(USER_DIR));
+        assert_eq!(directories(None).len(), 3);
+
+        // An empty session file switches a package's file off; the user's
+        // file of the same name switches it back on.
+        let system = scratch.layer(
+            "system",
+            &[
+                ("40_focus.toml", "[focus]\nenabled = true\n"),
+                ("40_memory.toml", "[workspace-memory]\nenabled = true\n"),
+            ],
+        );
+        let session = scratch.layer(
+            "run/regolith/rwm/i3/conf.d",
+            &[("40_focus.toml", ""), ("40_memory.toml", "")],
+        );
+        let user = scratch.layer(
+            "user",
+            &[("40_memory.toml", "[workspace-memory]\nenabled = true\n")],
+        );
+        let config = Config::load_from(&[system.clone(), session.clone()]);
+        assert!(!config.any_enabled());
+        let config = Config::load_from(&[system, session, user]);
+        assert!(!config.focus.enabled);
+        assert!(config.workspace_memory);
     }
 
     #[test]

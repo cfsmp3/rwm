@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::config::Config;
+use super::config::{self, Config};
 use super::control::{self, Request};
 use super::focus::{self, Focus, Link, Trigger};
 use super::gestures::Gestures;
@@ -60,8 +60,9 @@ Usage: rwm daemon [--verbose]
 Runs the resident window-manager helper for the i3 or sway instance named by
 I3SOCK or SWAYSOCK (or, failing those, by the X root window). Modules are
 switched on by TOML drop-ins in /usr/share/regolith/rwm/conf.d,
-/etc/regolith/rwm/conf.d and $XDG_CONFIG_HOME/regolith/rwm/conf.d, read again
-on every window-manager reload:
+/etc/regolith/rwm/conf.d, $XDG_RUNTIME_DIR/regolith/rwm/<i3|sway>/conf.d and
+$XDG_CONFIG_HOME/regolith/rwm/conf.d, read again on every window-manager
+reload:
 
   [focus]             enabled, stay_in_workspace
   [workspace-memory]  enabled (i3 only)
@@ -289,6 +290,15 @@ enum Lost {
 }
 
 impl Daemon {
+    /// Reads the drop-ins, with the session's directory for this window
+    /// manager.
+    fn load_config(&self) -> Config {
+        Config::load(Some(&config::session_dir(
+            &self.runtime_dir,
+            &self.wm.to_string(),
+        )))
+    }
+
     /// Whether any module is on for this window manager.
     fn any_module_on(&self) -> bool {
         self.config.focus.enabled
@@ -533,7 +543,7 @@ impl Daemon {
                 self.update_memory(false).await;
                 if change == "reload" {
                     log::info!(target: LOG, "the window manager reloaded; reading the drop-ins again");
-                    self.apply_config(Config::load()).await;
+                    self.apply_config(self.load_config()).await;
                     if !self.any_module_on() {
                         log::warn!(target: LOG, "no module is enabled any more; exiting");
                         return Some(0);
@@ -624,16 +634,16 @@ impl Daemon {
         }
         self.update_memory(true).await;
         // i3 read its configuration again; so do the modules.
-        self.apply_config(Config::load()).await;
+        self.apply_config(self.load_config()).await;
     }
 }
 
 async fn run() -> u8 {
     // With every module off there is nothing to serve: end before looking
     // for the window manager or opening anything, so this works even when
-    // none is reachable.
-    let config = Config::load();
-    if !config.any_enabled() {
+    // none is reachable. The session's directory is read once the window
+    // manager is known.
+    if !Config::load(None).any_enabled() {
         log::warn!(target: LOG, "no module is enabled; exiting");
         return 0;
     }
@@ -781,6 +791,8 @@ async fn run() -> u8 {
         link_failed: false,
     };
     let mut events = Some(connection.events);
+    // Read again, now with the session's directory for this window manager.
+    let config = daemon.load_config();
     daemon.apply_config(config).await;
     // Only modules this window manager cannot host were on.
     if !daemon.any_module_on() {
