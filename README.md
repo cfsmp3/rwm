@@ -71,7 +71,7 @@ exec_always --no-startup-id rwm gestures \
     'swipe:3:right=workspace prev_on_output'
 ```
 
-The direction is the axis the fingers moved furthest along; cancelled swipes are ignored. Commands go to i3 over the daemon's IPC connection. Under sway the module stays off; sway has `bindgesture`.
+The direction is the axis the fingers moved furthest along; cancelled swipes are ignored. Commands go to i3 over the daemon's IPC connection. The module takes the swipes only while at least one of them is bound to a command: until `rwm gestures` has run, it leaves them, and any other program that holds them, alone. Under sway the module stays off; sway has `bindgesture`.
 
 ### clipboard (i3 and sway)
 

@@ -13,6 +13,10 @@
 //! The grab is owned through the display selection the Python helper used,
 //! so starting the module where that helper runs makes it exit and release
 //! its grab, and a helper started later takes the swipes over in turn.
+//!
+//! The module takes the selection and the grab only while at least one swipe
+//! is bound to a command. Until `rwm gestures` has handed bindings over, it
+//! leaves the swipes, and a helper that holds them, alone.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -57,7 +61,8 @@ Each swipe argument binds a swipe with 3 or more fingers in one direction
 is the axis the fingers moved furthest along; cancelled swipes are ignored.
 
 The daemon's gestures module must be on ([gestures] enabled = true in a
-drop-in). Swipes come from the X server (XInput 2.4 gesture events, Xorg 21.1
+drop-in). It takes the swipes only while at least one of them is bound to a
+command. Swipes come from the X server (XInput 2.4 gesture events, Xorg 21.1
 and later with the libinput driver), so no access to the input devices is
 needed.
 
@@ -352,6 +357,9 @@ enum Grab {
     Yielded,
     /// No grab is possible (no XInput 2.4, or the grab is held elsewhere).
     Unavailable,
+    /// No swipe is bound to a command: the module holds neither the
+    /// selection nor the grab.
+    Idle,
 }
 
 /// A swipe in progress: its finger count and summed motion.
@@ -382,19 +390,32 @@ impl Gestures {
             swipe: None,
             selection: NONE,
             window: None,
-            grab: Grab::Unavailable,
+            grab: Grab::Idle,
         };
         gestures.bindings = load_bindings(&gestures.file);
-        gestures.take_over(x);
+        if any_bound(&gestures.bindings) {
+            gestures.take_over(x);
+        } else {
+            log::info!(target: LOG, "no swipe is bound; leaving the touchpad swipes alone");
+        }
         gestures
     }
 
     /// Reads the bindings again after `rwm gestures` ran, and takes the
-    /// swipes back if another program had taken them.
+    /// swipes back if another program had taken them. With no swipe bound
+    /// to a command any more, lets go of them.
     pub fn reload_bindings(&mut self, x: &XConnection) {
         self.bindings = load_bindings(&self.file);
         log::info!(target: LOG, "{} swipe bindings", self.bindings.len());
-        if matches!(self.grab, Grab::Yielded | Grab::Unavailable) {
+        if !any_bound(&self.bindings) {
+            if self.grab != Grab::Idle {
+                log::info!(target: LOG, "no swipe is bound; letting go of the touchpad swipes");
+                self.release(x);
+                self.grab = Grab::Idle;
+            }
+            return;
+        }
+        if matches!(self.grab, Grab::Yielded | Grab::Unavailable | Grab::Idle) {
             self.take_over(x);
         }
     }
@@ -615,6 +636,11 @@ impl Gestures {
     }
 }
 
+/// Whether any swipe is bound to a command.
+fn any_bound(bindings: &Bindings) -> bool {
+    bindings.values().any(|command| !command.is_empty())
+}
+
 /// Which swipe event arrived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -796,6 +822,16 @@ mod tests {
         track(&mut current, Phase::Begin(4), 0.0, 2.0);
         let done = track(&mut current, Phase::End { cancelled: false }, 0.0, 1.0).unwrap();
         assert_eq!((done.fingers, done.dx, done.dy), (4, 0.0, 3.0));
+    }
+
+    #[test]
+    fn only_a_command_counts_as_a_binding() {
+        assert!(!any_bound(&Bindings::new()));
+        let empty = parse_args(&strings(&["swipe:3:left=", "swipe:4:up=  "])).unwrap();
+        assert_eq!(empty.len(), 2);
+        assert!(!any_bound(&empty));
+        let one = parse_args(&strings(&["swipe:3:left=", "swipe:3:right=workspace next"])).unwrap();
+        assert!(any_bound(&one));
     }
 
     #[test]
