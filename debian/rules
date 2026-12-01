@@ -1,0 +1,39 @@
+#!/usr/bin/make -f
+
+# Builds with the crates available to cargo: crates.io, or a vendored source
+# replacement configured in CARGO_HOME. Set CARGO_TARGET_DIR to build
+# elsewhere.
+CARGO_TARGET_DIR ?= $(CURDIR)/target
+export CARGO_TARGET_DIR
+# Build chroots often have no writable home directory.
+CARGO_HOME ?= $(CURDIR)/debian/cargo_home
+export CARGO_HOME
+
+# Line tables give the -dbgsym package something to carry; dh_strip takes
+# them out of /usr/bin/rwm.
+export CARGO_PROFILE_RELEASE_DEBUG = line-tables-only
+
+CARGO_FLAGS := --release --locked
+ifneq (,$(filter terse,$(DEB_BUILD_OPTIONS)))
+CARGO_FLAGS += --quiet
+endif
+ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
+CARGO_FLAGS += -j$(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
+endif
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	cargo build $(CARGO_FLAGS)
+
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	cargo test $(CARGO_FLAGS)
+endif
+
+override_dh_auto_install:
+	install -D -m 0755 $(CARGO_TARGET_DIR)/release/rwm debian/rwm/usr/bin/rwm
+
+override_dh_auto_clean:
+	rm -rf $(CURDIR)/target $(CURDIR)/debian/cargo_home

@@ -1,0 +1,8 @@
+rwm (0.1.0) resolute; urgency=medium
+
+  [ rego-port-bot ]
+  * feat: add the rwm daemon with the focus, workspace-memory and gestures
+    modules, switched on by drop-in files, and the rwm focus and
+    rwm gestures commands
+
+ -- Regolith Linux <regolith.linux@gmail.com>  Mon, 30 Nov 2026 21:00:00 -0800

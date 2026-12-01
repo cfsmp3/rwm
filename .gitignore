@@ -1,1 +1,7 @@
 /target
+/debian/.debhelper/
+/debian/cargo_home/
+/debian/rwm/
+/debian/debhelper-build-stamp
+/debian/files
+/debian/*.substvars
