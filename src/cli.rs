@@ -5,7 +5,7 @@
 //! follow its name. Nothing here knows about window managers, so commands for
 //! other parts of Regolith can be added next to the existing ones.
 
-use crate::{logging, wm};
+use crate::{clipboard, emoji, logging, wm};
 
 /// The exit status for command-line mistakes.
 pub const USAGE_ERROR: u8 = 2;
@@ -36,6 +36,16 @@ pub const COMMANDS: &[Command] = &[
         name: "gestures",
         summary: "hand touchpad swipe bindings to the daemon",
         run: wm::gestures::client_main,
+    },
+    Command {
+        name: "clipboard",
+        summary: "clipboard history through ilia: pick, delete, clear; copy stdin",
+        run: clipboard::command::main,
+    },
+    Command {
+        name: "emoji",
+        summary: "pick an emoji through ilia and put it on the clipboard",
+        run: emoji::main,
     },
 ];
 

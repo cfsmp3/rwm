@@ -20,6 +20,10 @@
 //!
 //! [gestures]
 //! enabled = true
+//!
+//! [clipboard]
+//! enabled = true
+//! history_size = 100
 //! ```
 //!
 //! With no files, every module is off.
@@ -28,18 +32,37 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use crate::clipboard::DEFAULT_HISTORY_SIZE;
+
 const LOG: &str = "config";
 
 pub const SYSTEM_DIRS: &[&str] = &["/usr/share/regolith/rwm/conf.d", "/etc/regolith/rwm/conf.d"];
 const USER_DIR: &str = "regolith/rwm/conf.d";
 /// The module tables.
-const MODULES: &[&str] = &["focus", "workspace-memory", "gestures"];
+const MODULES: &[&str] = &["focus", "workspace-memory", "gestures", "clipboard"];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
     pub focus: FocusConfig,
     pub workspace_memory: bool,
     pub gestures: bool,
+    pub clipboard: ClipboardConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardConfig {
+    pub enabled: bool,
+    /// How many entries the history keeps.
+    pub history_size: usize,
+}
+
+impl Default for ClipboardConfig {
+    fn default() -> ClipboardConfig {
+        ClipboardConfig {
+            enabled: false,
+            history_size: DEFAULT_HISTORY_SIZE,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -95,7 +118,7 @@ impl Config {
 
     /// Whether any module is switched on, whichever window manager runs.
     pub fn any_enabled(&self) -> bool {
-        self.focus.enabled || self.workspace_memory || self.gestures
+        self.focus.enabled || self.workspace_memory || self.gestures || self.clipboard.enabled
     }
 
     /// Applies one file's contents; problems are logged with its path.
@@ -121,11 +144,23 @@ impl Config {
                 continue;
             }
             for (key, value) in section {
+                if (name.as_str(), key.as_str()) == ("clipboard", "history_size") {
+                    self.clipboard.history_size = history_size(value).unwrap_or_else(|| {
+                        log::warn!(
+                            target: LOG,
+                            "{file}: [clipboard] history_size must be an integer greater than \
+                             zero; using {DEFAULT_HISTORY_SIZE}"
+                        );
+                        DEFAULT_HISTORY_SIZE
+                    });
+                    continue;
+                }
                 let target = match (name.as_str(), key.as_str()) {
                     ("focus", "enabled") => &mut self.focus.enabled,
                     ("focus", "stay_in_workspace") => &mut self.focus.stay_in_workspace,
                     ("workspace-memory", "enabled") => &mut self.workspace_memory,
                     ("gestures", "enabled") => &mut self.gestures,
+                    ("clipboard", "enabled") => &mut self.clipboard.enabled,
                     _ => {
                         log::warn!(target: LOG, "{file}: unknown key '{key}' in [{name}]; ignored");
                         continue;
@@ -141,6 +176,14 @@ impl Config {
             }
         }
     }
+}
+
+/// A history size: an integer greater than zero.
+fn history_size(value: &toml::Value) -> Option<usize> {
+    value
+        .as_integer()
+        .and_then(|size| usize::try_from(size).ok())
+        .filter(|size| *size > 0)
 }
 
 /// The drop-in files that apply, in the order they are applied.
@@ -215,10 +258,11 @@ mod tests {
         let mut config = off.clone();
         config.focus.stay_in_workspace = true;
         assert!(!config.any_enabled());
-        let switches: [fn(&mut Config); 3] = [
+        let switches: [fn(&mut Config); 4] = [
             |config| config.focus.enabled = true,
             |config| config.workspace_memory = true,
             |config| config.gestures = true,
+            |config| config.clipboard.enabled = true,
         ];
         for set in switches {
             let mut config = off.clone();
@@ -256,6 +300,7 @@ mod tests {
                 },
                 workspace_memory: true,
                 gestures: false,
+                clipboard: ClipboardConfig::default(),
             }
         );
     }
@@ -287,5 +332,46 @@ mod tests {
         assert!(config.focus.enabled);
         assert!(config.workspace_memory);
         assert!(!config.gestures);
+    }
+
+    #[test]
+    fn the_clipboard_table_and_its_history_size() {
+        let scratch = Scratch::new("clipboard");
+        let dir = scratch.layer(
+            "conf.d",
+            &[
+                (
+                    "10-on.toml",
+                    "[clipboard]\nenabled = true\nhistory_size = 20\n",
+                ),
+                ("20-size.toml", "[clipboard]\nhistory_size = 30\n"),
+            ],
+        );
+        let config = Config::load_from(&[dir]);
+        assert_eq!(
+            config.clipboard,
+            ClipboardConfig {
+                enabled: true,
+                history_size: 30
+            }
+        );
+        for (number, bad) in ["0", "-3", "\"50\"", "2.5", "true"].iter().enumerate() {
+            let dir = scratch.layer(
+                &format!("bad-{number}"),
+                &[
+                    (
+                        "10-on.toml",
+                        "[clipboard]\nenabled = true\nhistory_size = 20\n",
+                    ),
+                    (
+                        "20-bad.toml",
+                        &format!("[clipboard]\nhistory_size = {bad}\n"),
+                    ),
+                ],
+            );
+            let config = Config::load_from(&[dir]);
+            assert!(config.clipboard.enabled);
+            assert_eq!(config.clipboard.history_size, DEFAULT_HISTORY_SIZE, "{bad}");
+        }
     }
 }
