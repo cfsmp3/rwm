@@ -1,0 +1,26 @@
+Source: rwm
+Section: x11
+Priority: optional
+Maintainer: Regolith Linux <regolith.linux@gmail.com>
+Build-Depends: debhelper-compat (= 13),
+ cargo,
+ rustc (>= 1.85),
+Standards-Version: 4.7.0
+Homepage: https://github.com/regolith-linux/rwm
+Vcs-Browser: https://github.com/regolith-linux/rwm
+Vcs-Git: https://github.com/regolith-linux/rwm.git
+Rules-Requires-Root: no
+
+Package: rwm
+Architecture: any
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Description: Regolith window-manager helpers for i3 and sway
+ rwm runs Regolith's window-manager helpers in one small resident process
+ for i3 and sway: toggling focus between the two most recently focused
+ windows, moving workspaces back to their monitor when it returns (i3), and
+ touchpad swipe gestures (i3).
+ .
+ Each helper is a module of the daemon that stays off until a drop-in file
+ in /usr/share/regolith/rwm/conf.d, /etc/regolith/rwm/conf.d or
+ ~/.config/regolith/rwm/conf.d switches it on. This package switches none
+ on by itself.
