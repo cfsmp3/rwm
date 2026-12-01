@@ -3,8 +3,9 @@
 //! One daemon runs per window-manager socket. It holds one event
 //! subscription and one command connection to the window manager, shared by
 //! every module, and under i3 an X connection while a module that needs one
-//! is on. It sleeps until the window manager, the X server, its control
-//! socket or a signal has something for it.
+//! is on; under sway the clipboard module holds a Wayland connection of its
+//! own. It sleeps until the window manager, the display, its control socket
+//! or a signal has something for it.
 //!
 //! Modules are switched on and off by the drop-in configuration, read at
 //! start and again on every window-manager reload. With no module on, the
@@ -22,7 +23,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use tokio::signal::unix::{signal, SignalKind};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -35,6 +36,7 @@ use super::runtime::{self, Instance};
 use super::workspace_memory::WorkspaceMemory;
 use super::x::XConnection;
 use crate::cli::{self, Common};
+use crate::clipboard::{Clipboard, Content};
 use crate::logging;
 
 const LOG: &str = "daemon";
@@ -48,6 +50,9 @@ const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(1);
 /// not announce.
 const RESTART_TIMEOUT: Duration = Duration::from_secs(10);
 const DISCONNECT_GRACE: Duration = Duration::from_secs(1);
+/// The clipboard module starts over at most once in this long after its
+/// Wayland connection ends.
+const CLIPBOARD_RESTART_INTERVAL: Duration = Duration::from_secs(10);
 
 const HELP: &str = "\
 Usage: rwm daemon [--verbose]
@@ -61,6 +66,7 @@ on every window-manager reload:
   [focus]             enabled, stay_in_workspace
   [workspace-memory]  enabled (i3 only)
   [gestures]          enabled (i3 only)
+  [clipboard]         enabled, history_size
 
 Options:
   --verbose      also log informational messages
@@ -200,6 +206,13 @@ async fn x_readable(x: Option<&XConnection>) {
     }
 }
 
+async fn clipboard_stopped(clipboard: Option<&mut Clipboard>) {
+    match clipboard {
+        Some(clipboard) => clipboard.stopped().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn sleep_until(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
@@ -245,6 +258,10 @@ struct Daemon {
     focus: Option<Focus>,
     workspace_memory: Option<WorkspaceMemory>,
     gestures: Option<Gestures>,
+    clipboard: Option<Clipboard>,
+    /// When the clipboard module last started over after its Wayland
+    /// connection ended.
+    clipboard_restarted: Option<Instant>,
     x: Option<XConnection>,
     /// Where signals and the control socket send toggles while focus is on.
     presses: PressSlot,
@@ -275,7 +292,16 @@ impl Daemon {
     /// Whether any module is on for this window manager.
     fn any_module_on(&self) -> bool {
         self.config.focus.enabled
+            || self.config.clipboard.enabled
             || (self.wm == Wm::I3 && (self.config.workspace_memory || self.config.gestures))
+    }
+
+    /// Whether the modules switched on need the X connection.
+    fn wants_x(&self) -> bool {
+        self.wm == Wm::I3
+            && (self.config.workspace_memory
+                || self.config.gestures
+                || self.config.clipboard.enabled)
     }
 
     fn link(&self) -> Option<Link> {
@@ -285,12 +311,14 @@ impl Daemon {
     }
 
     /// Opens the X connection if a module wants it and it is not open (or
-    /// has failed), and starts the gestures module on it if it is on: its
-    /// grab lives and dies with the connection.
+    /// has failed), and starts the gestures and clipboard modules on it if
+    /// they are on: the gesture grab and the clipboard selection live and die
+    /// with the connection.
     fn ensure_x(&mut self) {
         if self.x.as_ref().is_some_and(XConnection::is_broken) {
             self.x = None;
             self.gestures = None;
+            self.clipboard = None;
         }
         if self.x.is_none() {
             match XConnection::open() {
@@ -302,6 +330,14 @@ impl Daemon {
             if let Some(x) = &self.x {
                 self.gestures = Some(Gestures::start(x, &self.instance));
                 log::info!(target: "gestures", "on");
+            }
+        }
+        if self.wm == Wm::I3 && self.config.clipboard.enabled && self.clipboard.is_none() {
+            if let Some(x) = &self.x {
+                self.clipboard = Clipboard::start_x11(x, self.config.clipboard.history_size);
+                if self.clipboard.is_some() {
+                    log::info!(target: "clipboard", "on");
+                }
             }
         }
     }
@@ -344,7 +380,7 @@ impl Daemon {
             (None, false) => {}
         }
 
-        if want_memory || want_gestures {
+        if self.wants_x() {
             self.ensure_x();
         }
 
@@ -374,7 +410,34 @@ impl Daemon {
             (module, _) => self.gestures = module,
         }
 
-        if !want_memory && !want_gestures && self.x.take().is_some() {
+        // Under i3, ensure_x() has started the clipboard module if it is on
+        // and the X connection is open.
+        let history_size = config.clipboard.history_size;
+        match (&mut self.clipboard, config.clipboard.enabled) {
+            (None, true) => match self.wm {
+                Wm::I3 if self.x.is_none() => {
+                    log::warn!(target: "clipboard", "no X connection; no clipboard history");
+                }
+                // start_x11() failed and said why.
+                Wm::I3 => {}
+                Wm::Sway => {
+                    self.clipboard = Clipboard::start_wayland(history_size);
+                    if self.clipboard.is_some() {
+                        log::info!(target: "clipboard", "on");
+                    }
+                }
+            },
+            (Some(module), true) => module.set_history_size(history_size),
+            (Some(_), false) => {
+                if let Some(module) = self.clipboard.take() {
+                    module.stop(self.x.as_ref());
+                }
+                log::info!(target: "clipboard", "off");
+            }
+            (None, false) => {}
+        }
+
+        if !self.wants_x() && self.x.take().is_some() {
             log::info!(target: LOG, "closed the X connection");
         }
     }
@@ -390,13 +453,49 @@ impl Daemon {
                     run_gesture_command(self.client.as_ref(), command);
                 }
             }
+            if let Some(clipboard) = &mut self.clipboard {
+                clipboard.on_x_event(x, &event);
+            }
         }
         if x.is_broken() {
-            // The grab went with the connection: start over on a new one.
+            // The grab and the clipboard went with the connection: start
+            // over on a new one.
             self.x = None;
             self.gestures = None;
-            if self.wm == Wm::I3 && (self.config.workspace_memory || self.config.gestures) {
+            self.clipboard = None;
+            // ensure_x() starts the gestures and clipboard modules again.
+            if self.wants_x() {
                 self.ensure_x();
+            }
+        }
+    }
+
+    /// The clipboard module's Wayland connection ended under it: start over
+    /// on a new one, unless that was just tried.
+    fn on_clipboard_stopped(&mut self) {
+        self.clipboard = None;
+        let now = Instant::now();
+        if self
+            .clipboard_restarted
+            .is_some_and(|last| now < last + CLIPBOARD_RESTART_INTERVAL)
+        {
+            log::warn!(
+                target: "clipboard",
+                "the Wayland connection ended again; the module stays off until a reload"
+            );
+            return;
+        }
+        log::info!(target: "clipboard", "the Wayland connection ended; starting over");
+        self.clipboard_restarted = Some(now);
+        self.clipboard = Clipboard::start_wayland(self.config.clipboard.history_size);
+    }
+
+    /// A command handed content over for the clipboard.
+    fn on_hand_over(&mut self, content: Content, reply: oneshot::Sender<control::Reply>) {
+        match &mut self.clipboard {
+            Some(clipboard) => clipboard.hand_over(self.x.as_ref(), content, reply),
+            None => {
+                let _ = reply.send(Err("the clipboard module is not enabled".into()));
             }
         }
     }
@@ -602,6 +701,7 @@ async fn run() -> u8 {
     });
     let (requests, mut pending) = mpsc::unbounded_channel::<control::Pending>();
     let (new_bindings, mut bindings_ready) = mpsc::unbounded_channel();
+    let (hand_overs, mut handed_over) = mpsc::unbounded_channel();
     let slot = presses.clone();
     tokio::task::spawn_local(async move {
         while let Some((request, reply)) = pending.recv().await {
@@ -612,6 +712,12 @@ async fn run() -> u8 {
                     // The bindings are in their file already.
                     let _ = new_bindings.send(());
                     Ok(())
+                }
+                Request::Clipboard(content) => {
+                    // The main loop answers, once the module owns the
+                    // clipboard.
+                    let _ = hand_overs.send((content, reply));
+                    continue;
                 }
             };
             let _ = reply.send(answer);
@@ -668,6 +774,8 @@ async fn run() -> u8 {
         focus: None,
         workspace_memory: None,
         gestures: None,
+        clipboard: None,
+        clipboard_restarted: None,
         x: None,
         presses,
         link_failed: false,
@@ -692,6 +800,7 @@ async fn run() -> u8 {
             }
         }
         let gestures_deadline = daemon.gestures.as_ref().and_then(Gestures::deadline);
+        let clipboard_deadline = daemon.clipboard.as_ref().and_then(Clipboard::deadline);
         // One value per loop turn, consumed at once: boxing the event would
         // only add an allocation per event.
         #[allow(clippy::large_enum_variant)]
@@ -700,8 +809,11 @@ async fn run() -> u8 {
             Lost(Lost),
             X,
             NewBindings,
+            HandOver(Content, oneshot::Sender<control::Reply>),
             Terminate(&'static str),
             GesturesDeadline,
+            ClipboardDeadline,
+            ClipboardStopped,
             Reconnect(Step),
         }
         let input = tokio::select! {
@@ -712,10 +824,13 @@ async fn run() -> u8 {
             () = commands_closed(daemon.client.as_deref()) => Input::Lost(Lost::Commands),
             () = x_readable(daemon.x.as_ref()) => Input::X,
             Some(()) = bindings_ready.recv() => Input::NewBindings,
+            Some((content, reply)) = handed_over.recv() => Input::HandOver(content, reply),
             _ = term_signal.recv() => Input::Terminate("SIGTERM"),
             _ = int_signal.recv() => Input::Terminate("SIGINT"),
             _ = hup_signal.recv() => Input::Terminate("SIGHUP"),
             () = sleep_until(gestures_deadline) => Input::GesturesDeadline,
+            () = sleep_until(clipboard_deadline) => Input::ClipboardDeadline,
+            () = clipboard_stopped(daemon.clipboard.as_mut()) => Input::ClipboardStopped,
             step = reconnect_step(&mut reconnect) => Input::Reconnect(step),
         };
         match input {
@@ -733,6 +848,7 @@ async fn run() -> u8 {
             }
             Input::X => {}
             Input::NewBindings => daemon.on_new_bindings(),
+            Input::HandOver(content, reply) => daemon.on_hand_over(content, reply),
             Input::Terminate(name) => {
                 log::info!(target: LOG, "{name}; exiting");
                 return 0;
@@ -742,6 +858,12 @@ async fn run() -> u8 {
                     gestures.on_deadline(x);
                 }
             }
+            Input::ClipboardDeadline => {
+                if let Some(clipboard) = &mut daemon.clipboard {
+                    clipboard.on_deadline(daemon.x.as_ref());
+                }
+            }
+            Input::ClipboardStopped => daemon.on_clipboard_stopped(),
             Input::Reconnect(Step::Due) => {
                 let Some(wait) = &mut reconnect else {
                     continue;

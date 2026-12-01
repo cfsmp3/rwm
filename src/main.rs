@@ -3,10 +3,14 @@
 //! The program is a set of subcommands (see [`cli`]). The window-manager
 //! helpers live under [`wm`]: a resident daemon whose modules are switched on
 //! by drop-in configuration files, and the short-lived commands that talk to
-//! it.
+//! it. The clipboard history ([`clipboard`]) is one of those modules, with
+//! its picker commands; [`emoji`] is the emoji picker.
 
 mod cli;
+mod clipboard;
+mod emoji;
 mod logging;
+mod picker;
 mod wm;
 
 use std::process::ExitCode;

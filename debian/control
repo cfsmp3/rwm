@@ -14,13 +14,18 @@ Rules-Requires-Root: no
 Package: rwm
 Architecture: any
 Depends: ${misc:Depends}, ${shlibs:Depends}
+Suggests: ilia, unicode-data
 Description: Regolith window-manager helpers for i3 and sway
  rwm runs Regolith's window-manager helpers in one small resident process
  for i3 and sway: toggling focus between the two most recently focused
- windows, moving workspaces back to their monitor when it returns (i3), and
- touchpad swipe gestures (i3).
+ windows, moving workspaces back to their monitor when it returns (i3),
+ touchpad swipe gestures (i3), and a clipboard history that keeps copies
+ when the application that made them exits.
  .
  Each helper is a module of the daemon that stays off until a drop-in file
  in /usr/share/regolith/rwm/conf.d, /etc/regolith/rwm/conf.d or
  ~/.config/regolith/rwm/conf.d switches it on. This package switches none
  on by itself.
+ .
+ The clipboard history and emoji pickers (rwm clipboard, rwm emoji) choose
+ through ilia; the emoji list comes from unicode-data.
