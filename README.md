@@ -25,9 +25,10 @@ Modules are switched on by TOML drop-ins named `*.toml` in, from lowest to highe
 
 1. `/usr/share/regolith/rwm/conf.d` (packages)
 2. `/etc/regolith/rwm/conf.d` (the administrator)
-3. `$XDG_CONFIG_HOME/regolith/rwm/conf.d`, `~/.config/regolith/rwm/conf.d` by default (the user)
+3. `$XDG_RUNTIME_DIR/regolith/rwm/<wm>/conf.d`, where `<wm>` is `i3` or `sway` (the session: files written for the current login by the session itself, for one window manager)
+4. `$XDG_CONFIG_HOME/regolith/rwm/conf.d`, `~/.config/regolith/rwm/conf.d` by default (the user)
 
-A file replaces the file of the same name in a lower directory. The remaining files are applied in name order, so a value set in a later file wins. The daemon reads them again on every window-manager reload and switches modules on and off without restarting. Problems are logged with the file they come from, and the rest of the configuration still applies.
+A file replaces the file of the same name in a lower directory, so an empty file, or a link to `/dev/null`, switches a lower file off. The remaining files are applied in name order, so a value set in a later file wins. The daemon reads them again on every window-manager reload and switches modules on and off without restarting. Problems are logged with the file they come from, and the rest of the configuration still applies.
 
 ```toml
 [focus]
