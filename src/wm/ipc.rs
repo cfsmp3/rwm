@@ -28,7 +28,9 @@ const MAX_PAYLOAD: usize = 64 << 20;
 const EVENT_BIT: u32 = 1 << 31;
 
 const RUN_COMMAND: u32 = 0;
+const GET_WORKSPACES: u32 = 1;
 const SUBSCRIBE: u32 = 2;
+const GET_OUTPUTS: u32 = 3;
 const GET_TREE: u32 = 4;
 const GET_VERSION: u32 = 7;
 const GET_CONFIG: u32 = 9;
@@ -274,6 +276,30 @@ pub struct Version {
     pub human_readable: String,
 }
 
+/// One output of a `GET_OUTPUTS` reply. Only sway marks the focused output
+/// and reports the model and serial number.
+#[derive(Debug, Clone, Deserialize)]
+pub struct OutputInfo {
+    pub name: String,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub focused: bool,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub serial: Option<String>,
+}
+
+/// One workspace of a `GET_WORKSPACES` reply.
+#[derive(Debug, Clone, Deserialize)]
+pub struct WorkspaceInfo {
+    #[serde(default)]
+    pub output: Option<String>,
+    #[serde(default)]
+    pub focused: bool,
+}
+
 impl CommandClient {
     pub async fn connect(path: &Path) -> io::Result<CommandClient> {
         let mut stream = UnixStream::connect(path).await?;
@@ -324,6 +350,16 @@ impl CommandClient {
         let reply = self
             .request(RUN_COMMAND, command.as_bytes().to_vec())
             .await?;
+        decode(&reply)
+    }
+
+    pub async fn get_outputs(&self) -> io::Result<Vec<OutputInfo>> {
+        let reply = self.request(GET_OUTPUTS, Vec::new()).await?;
+        decode(&reply)
+    }
+
+    pub async fn get_workspaces(&self) -> io::Result<Vec<WorkspaceInfo>> {
+        let reply = self.request(GET_WORKSPACES, Vec::new()).await?;
         decode(&reply)
     }
 
@@ -400,5 +436,23 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(event, Event::Workspace { change, current: None } if change == "reload"));
+    }
+
+    #[test]
+    fn outputs_and_workspaces_decode() {
+        // sway: focused, make, model and serial; i3: none of them.
+        let outputs: Vec<OutputInfo> = decode(
+            br#"[{"name":"eDP-1","active":true,"focused":true,"model":"0x08DF","serial":null},
+                {"name":"xroot-0","active":false,"primary":false,"rect":{}}]"#,
+        )
+        .unwrap();
+        assert!(outputs[0].active && outputs[0].focused);
+        assert_eq!(outputs[0].model.as_deref(), Some("0x08DF"));
+        assert_eq!(outputs[0].serial, None);
+        assert!(!outputs[1].active && !outputs[1].focused);
+        let workspaces: Vec<WorkspaceInfo> =
+            decode(br#"[{"num":1,"name":"1","focused":true,"output":"DP-1"}]"#).unwrap();
+        assert!(workspaces[0].focused);
+        assert_eq!(workspaces[0].output.as_deref(), Some("DP-1"));
     }
 }

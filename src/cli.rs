@@ -38,6 +38,11 @@ pub const COMMANDS: &[Command] = &[
         run: wm::gestures::client_main,
     },
     Command {
+        name: "brightness",
+        summary: "brighten or dim the screen that has the focus",
+        run: wm::brightness::client_main,
+    },
+    Command {
         name: "clipboard",
         summary: "clipboard history through ilia: pick, delete, clear; copy stdin",
         run: clipboard::command::main,

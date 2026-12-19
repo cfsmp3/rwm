@@ -1,6 +1,7 @@
 //! The window-manager helpers: the daemon, its modules and the commands
 //! that talk to it.
 
+pub mod brightness;
 pub mod config;
 pub mod control;
 pub mod daemon;

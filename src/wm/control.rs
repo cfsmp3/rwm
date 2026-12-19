@@ -2,7 +2,8 @@
 //!
 //! A command connects, sends one request line and reads one reply line:
 //! `ok`, or `error <message>`. A request line `clipboard <txt|png> <length>`
-//! is followed by that many bytes of content. Only processes of the daemon's
+//! is followed by that many bytes of content; `brightness up|down [STEP]`
+//! asks for a press of a brightness key. Only processes of the daemon's
 //! own user are served (the socket sits in a private directory as well).
 
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -14,6 +15,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 
+use super::brightness;
 use crate::clipboard::{Content, Kind, MAX_CONTENT, TRANSFER_TIMEOUT};
 
 const LOG: &str = "control";
@@ -30,6 +32,8 @@ pub enum Request {
     Gestures,
     /// Content to put on the clipboard (`rwm clipboard`, `rwm emoji`).
     Clipboard(Content),
+    /// A press of a brightness key (`rwm brightness`).
+    Brightness(brightness::Request),
 }
 
 /// A request line: a whole request, or the header of the content that
@@ -48,6 +52,7 @@ impl Request {
             Request::Clipboard(content) => {
                 format!("clipboard {} {}", content.kind.suffix(), content.data.len())
             }
+            Request::Brightness(request) => format!("brightness {}", request.words()),
         }
     }
 
@@ -64,6 +69,10 @@ impl Line {
         match line.trim_end_matches(['\r', '\n']) {
             "focus" => Some(Line::Request(Request::Focus)),
             "gestures" => Some(Line::Request(Request::Gestures)),
+            other if other.starts_with("brightness ") => {
+                let words: Vec<&str> = other.split(' ').skip(1).collect();
+                brightness::Request::parse(&words).map(|r| Line::Request(Request::Brightness(r)))
+            }
             other => {
                 let mut words = other.strip_prefix("clipboard ")?.split(' ');
                 let kind = Kind::from_suffix(words.next()?)?;
@@ -226,6 +235,19 @@ mod tests {
             Line::parse(&format!("clipboard txt {}\n", MAX_CONTENT + 1)),
             None
         );
+        let up = brightness::Request::parse(&["up"]).unwrap();
+        let down = brightness::Request::parse(&["down", "10"]).unwrap();
+        assert_eq!(
+            Line::parse("brightness up\n"),
+            Some(Line::Request(Request::Brightness(up)))
+        );
+        assert_eq!(
+            Line::parse("brightness down 10\n"),
+            Some(Line::Request(Request::Brightness(down)))
+        );
+        assert_eq!(Request::Brightness(down).line(), "brightness down 10");
+        assert_eq!(Line::parse("brightness sideways\n"), None);
+        assert_eq!(Line::parse("brightness up 0\n"), None);
         let request = Request::Clipboard(Content::new(Kind::Text, b"hello".to_vec()));
         assert_eq!(request.line(), "clipboard txt 5");
         assert_eq!(request.payload(), b"hello");

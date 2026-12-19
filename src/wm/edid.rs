@@ -1,11 +1,15 @@
-//! Monitor identities from EDIDs, for the workspace-memory module.
+//! Monitor identities from EDIDs.
 //!
-//! A monitor is named by its EDID, read from the RandR output property:
-//! manufacturer, product code, serial number and a digest of the whole base
-//! block, so that two monitors of the same model are told apart and a monitor
-//! keeps its name on another connector. Outputs without an EDID are named
-//! after their connector, and monitors with byte-identical EDIDs get the
-//! connector appended.
+//! For the workspace-memory module, a monitor is named by its EDID, read
+//! from the RandR output property: manufacturer, product code, serial number
+//! and a digest of the whole base block, so that two monitors of the same
+//! model are told apart and a monitor keeps its name on another connector.
+//! Outputs without an EDID are named after their connector, and monitors with
+//! byte-identical EDIDs get the connector appended.
+//!
+//! The brightness module compares the EDIDs RandR reports with the kernel's
+//! connectors, and reads the model name and serial number from them as
+//! ddcutil shows them (see [`identity`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -54,6 +58,14 @@ pub fn monitor_identities(x: Option<&XConnection>, names: &[String]) -> HashMap<
         }
     }
     identities
+}
+
+/// The EDID base block of each named output that has one, as RandR reports
+/// it without probing the outputs again.
+pub fn output_edids(x: &XConnection, names: &[String]) -> Result<HashMap<String, Vec<u8>>, String> {
+    let mut edids = HashMap::new();
+    read_edids(x, names, &mut edids)?;
+    Ok(edids)
 }
 
 /// Reads the EDID base block of each named output that has one.
@@ -139,13 +151,18 @@ fn read_edids(
     Ok(())
 }
 
-/// A readable, unique identity: manufacturer, product, serial and a digest.
-pub fn describe_edid(edid: &[u8]) -> String {
+/// The three-letter manufacturer ID of an EDID base block.
+fn manufacturer(edid: &[u8]) -> String {
     let code = u16::from_be_bytes([edid[8], edid[9]]);
-    let vendor: String = [10, 5, 0]
+    [10, 5, 0]
         .iter()
         .map(|shift| char::from(((code >> shift) & 0x1F) as u8 + b'A' - 1))
-        .collect();
+        .collect()
+}
+
+/// A readable, unique identity: manufacturer, product, serial and a digest.
+pub fn describe_edid(edid: &[u8]) -> String {
+    let vendor = manufacturer(edid);
     let product = u16::from_le_bytes([edid[10], edid[11]]);
     let serial = u32::from_le_bytes([edid[12], edid[13], edid[14], edid[15]]);
     let digest: String = sha1(edid)[..4]
@@ -153,6 +170,55 @@ pub fn describe_edid(edid: &[u8]) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     format!("{vendor}-{product:04X}-{serial:08X}-{digest}")
+}
+
+/// What an EDID tells of its monitor: the manufacturer ID, and the model
+/// name and serial number of its text descriptors ("" when absent), as
+/// ddcutil shows them on its `Monitor:` line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub maker: String,
+    pub model: String,
+    pub serial: String,
+}
+
+const EDID_HEADER: [u8; 8] = [0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0];
+/// Display descriptor tags: the monitor name and the serial number text.
+const NAME_TAG: u8 = 0xFC;
+const SERIAL_TAG: u8 = 0xFF;
+
+/// The [`Identity`] in an EDID; `None` unless it starts with a base block.
+pub fn identity(edid: &[u8]) -> Option<Identity> {
+    if edid.len() < EDID_BLOCK_SIZE || edid[..8] != EDID_HEADER {
+        return None;
+    }
+    let mut model = None;
+    let mut serial = None;
+    for offset in [54, 72, 90, 108] {
+        let block = &edid[offset..offset + 18];
+        if block[..3] != [0, 0, 0] {
+            continue;
+        }
+        let slot = match block[3] {
+            NAME_TAG => &mut model,
+            SERIAL_TAG => &mut serial,
+            _ => continue,
+        };
+        if slot.is_none() {
+            // Latin-1, up to the first newline.
+            let text = block[5..]
+                .split(|&byte| byte == b'\n')
+                .next()
+                .unwrap_or(&[]);
+            let text: String = text.iter().map(|&byte| char::from(byte)).collect();
+            *slot = Some(text.trim().to_string());
+        }
+    }
+    Some(Identity {
+        maker: manufacturer(edid),
+        model: model.unwrap_or_default(),
+        serial: serial.unwrap_or_default(),
+    })
 }
 
 /// SHA-1, for the EDID digest only (not for anything security related).
@@ -210,6 +276,24 @@ fn sha1(data: &[u8]) -> [u8; 20] {
     digest
 }
 
+/// A base block with the manufacturer, model and serial descriptors.
+#[cfg(test)]
+pub(crate) fn sample_edid(maker: &str, model: &str, serial: &str) -> Vec<u8> {
+    let mut edid = vec![0u8; 128];
+    edid[..8].copy_from_slice(&EDID_HEADER);
+    let code = maker.bytes().fold(0u16, |code, letter| {
+        code << 5 | u16::from(letter - b'A' + 1)
+    });
+    edid[8..10].copy_from_slice(&code.to_be_bytes());
+    for (offset, tag, text) in [(72, NAME_TAG, model), (90, SERIAL_TAG, serial)] {
+        edid[offset + 3] = tag;
+        let mut field = format!("{text}\n").into_bytes();
+        field.resize(13, b' ');
+        edid[offset + 5..offset + 18].copy_from_slice(&field[..13]);
+    }
+    edid
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,6 +327,32 @@ mod tests {
         edid[12..16].copy_from_slice(&[0x04, 0x03, 0x02, 0x01]);
         let digest = &hex(&sha1(&edid))[..8];
         assert_eq!(describe_edid(&edid), format!("DEL-A0B1-01020304-{digest}"));
+    }
+
+    #[test]
+    fn identities_come_from_the_text_descriptors() {
+        let edid = sample_edid("DEL", "DELL U2415", "7MT0186");
+        assert_eq!(
+            identity(&edid),
+            Some(Identity {
+                maker: "DEL".into(),
+                model: "DELL U2415".into(),
+                serial: "7MT0186".into()
+            })
+        );
+        // Extension blocks change nothing; a short or headerless EDID gives
+        // nothing.
+        let mut long = edid.clone();
+        long.extend_from_slice(&[0x02; 128]);
+        assert_eq!(identity(&long), identity(&edid));
+        assert_eq!(identity(&edid[..127]), None);
+        assert_eq!(identity(&[0u8; 128]), None);
+        // Without descriptors the model and serial are empty.
+        let mut bare = vec![0u8; 128];
+        bare[..8].copy_from_slice(&EDID_HEADER);
+        bare[8..10].copy_from_slice(&[0x10, 0xAC]);
+        let bare = identity(&bare).unwrap();
+        assert_eq!((bare.maker.as_str(), bare.model.as_str()), ("DEL", ""));
     }
 
     #[test]

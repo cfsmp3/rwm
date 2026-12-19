@@ -27,6 +27,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use super::brightness::{self, Brightness};
 use super::config::{self, Config};
 use super::control::{self, Request};
 use super::focus::{self, Focus, Link, Trigger};
@@ -68,6 +69,7 @@ reload:
   [workspace-memory]  enabled (i3 only)
   [gestures]          enabled (i3 only)
   [clipboard]         enabled, history_size
+  [brightness]        enabled, step, ddc_exclude
 
 Options:
   --verbose      also log informational messages
@@ -102,7 +104,7 @@ pub fn main(args: &[String]) -> u8 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Wm {
+pub enum Wm {
     I3,
     Sway,
 }
@@ -260,12 +262,16 @@ struct Daemon {
     workspace_memory: Option<WorkspaceMemory>,
     gestures: Option<Gestures>,
     clipboard: Option<Clipboard>,
+    brightness: Option<Brightness>,
     /// When the clipboard module last started over after its Wayland
     /// connection ended.
     clipboard_restarted: Option<Instant>,
     x: Option<XConnection>,
     /// Where signals and the control socket send toggles while focus is on.
     presses: PressSlot,
+    /// Where the control socket sends brightness presses while that module
+    /// is on.
+    brightness_presses: BrightnessSlot,
     /// A module found the command connection unusable; reconnect.
     link_failed: bool,
 }
@@ -273,6 +279,10 @@ struct Daemon {
 /// The focus module's [`Trigger`], shared with the tasks that receive
 /// SIGUSR1 and control requests.
 type PressSlot = Rc<RefCell<Option<Trigger>>>;
+
+/// The brightness module's [`brightness::Trigger`], shared with the task
+/// that receives control requests.
+type BrightnessSlot = Rc<RefCell<Option<brightness::Trigger>>>;
 
 /// Requests a toggle through the slot; false when focus is off.
 fn press(slot: &PressSlot) -> bool {
@@ -303,6 +313,7 @@ impl Daemon {
     fn any_module_on(&self) -> bool {
         self.config.focus.enabled
             || self.config.clipboard.enabled
+            || self.config.brightness.enabled
             || (self.wm == Wm::I3 && (self.config.workspace_memory || self.config.gestures))
     }
 
@@ -386,6 +397,22 @@ impl Daemon {
                 *self.presses.borrow_mut() = None;
                 self.focus = None;
                 log::info!(target: "focus", "off");
+            }
+            (None, false) => {}
+        }
+
+        match (&self.brightness, config.brightness.enabled) {
+            (None, true) => {
+                let module = Brightness::start(self.wm, &config.brightness, self.client.clone());
+                *self.brightness_presses.borrow_mut() = Some(module.trigger());
+                self.brightness = Some(module);
+                log::info!(target: "brightness", "on");
+            }
+            (Some(module), true) => module.configure(&config.brightness),
+            (Some(_), false) => {
+                *self.brightness_presses.borrow_mut() = None;
+                self.brightness = None;
+                log::info!(target: "brightness", "off");
             }
             (None, false) => {}
         }
@@ -558,6 +585,14 @@ impl Daemon {
                         None => log::info!(target: "focus", "toggle ignored: the module is off"),
                     }
                 }
+                for request in brightness::binding_requests(&command) {
+                    match &self.brightness {
+                        Some(module) => module.press(request),
+                        None => {
+                            log::info!(target: "brightness", "press ignored: the module is off")
+                        }
+                    }
+                }
             }
             Event::Shutdown { change } => {
                 if change == "exit" {
@@ -585,6 +620,9 @@ impl Daemon {
     fn on_lost(&mut self, cause: Lost, shutdown: Option<&str>) -> Result<Reconnect, u8> {
         if let Some(focus) = &mut self.focus {
             focus.detach();
+        }
+        if let Some(module) = &self.brightness {
+            module.set_client(None);
         }
         self.client = None;
         self.link_failed = false;
@@ -620,6 +658,9 @@ impl Daemon {
     /// Back on a new connection after an i3 restart.
     async fn on_reconnected(&mut self, client: Rc<CommandClient>) {
         self.generation += 1;
+        if let Some(module) = &self.brightness {
+            module.set_client(Some(client.clone()));
+        }
         self.client = Some(client);
         log::info!(target: LOG, "reconnected to i3");
         let link = self.link();
@@ -712,6 +753,8 @@ async fn run() -> u8 {
     let (requests, mut pending) = mpsc::unbounded_channel::<control::Pending>();
     let (new_bindings, mut bindings_ready) = mpsc::unbounded_channel();
     let (hand_overs, mut handed_over) = mpsc::unbounded_channel();
+    let brightness_presses: BrightnessSlot = Rc::default();
+    let brightness_slot = brightness_presses.clone();
     let slot = presses.clone();
     tokio::task::spawn_local(async move {
         while let Some((request, reply)) = pending.recv().await {
@@ -722,6 +765,14 @@ async fn run() -> u8 {
                     // The bindings are in their file already.
                     let _ = new_bindings.send(());
                     Ok(())
+                }
+                Request::Brightness(request) => {
+                    let trigger = brightness_slot.borrow().clone();
+                    if trigger.is_some_and(|trigger| trigger.press(request)) {
+                        Ok(())
+                    } else {
+                        Err("the brightness module is not enabled".into())
+                    }
                 }
                 Request::Clipboard(content) => {
                     // The main loop answers, once the module owns the
@@ -785,9 +836,11 @@ async fn run() -> u8 {
         workspace_memory: None,
         gestures: None,
         clipboard: None,
+        brightness: None,
         clipboard_restarted: None,
         x: None,
         presses,
+        brightness_presses,
         link_failed: false,
     };
     let mut events = Some(connection.events);

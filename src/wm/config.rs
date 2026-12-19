@@ -26,6 +26,11 @@
 //! [clipboard]
 //! enabled = true
 //! history_size = 100
+//!
+//! [brightness]
+//! enabled = true
+//! step = 5
+//! ddc_exclude = ["DELL U2415", "7MT0186"]
 //! ```
 //!
 //! With no files, every module is off.
@@ -34,6 +39,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use super::brightness::DEFAULT_STEP;
 use crate::clipboard::DEFAULT_HISTORY_SIZE;
 
 const LOG: &str = "config";
@@ -41,7 +47,13 @@ const LOG: &str = "config";
 pub const SYSTEM_DIRS: &[&str] = &["/usr/share/regolith/rwm/conf.d", "/etc/regolith/rwm/conf.d"];
 const USER_DIR: &str = "regolith/rwm/conf.d";
 /// The module tables.
-const MODULES: &[&str] = &["focus", "workspace-memory", "gestures", "clipboard"];
+const MODULES: &[&str] = &[
+    "focus",
+    "workspace-memory",
+    "gestures",
+    "clipboard",
+    "brightness",
+];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
@@ -49,6 +61,27 @@ pub struct Config {
     pub workspace_memory: bool,
     pub gestures: bool,
     pub clipboard: ClipboardConfig,
+    pub brightness: BrightnessConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrightnessConfig {
+    pub enabled: bool,
+    /// The percentage of a screen's range one press changes, when the
+    /// binding names none.
+    pub step: u32,
+    /// Model names and serial numbers of screens never changed over DDC/CI.
+    pub ddc_exclude: Vec<String>,
+}
+
+impl Default for BrightnessConfig {
+    fn default() -> BrightnessConfig {
+        BrightnessConfig {
+            enabled: false,
+            step: DEFAULT_STEP,
+            ddc_exclude: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,7 +162,11 @@ impl Config {
 
     /// Whether any module is switched on, whichever window manager runs.
     pub fn any_enabled(&self) -> bool {
-        self.focus.enabled || self.workspace_memory || self.gestures || self.clipboard.enabled
+        self.focus.enabled
+            || self.workspace_memory
+            || self.gestures
+            || self.clipboard.enabled
+            || self.brightness.enabled
     }
 
     /// Applies one file's contents; problems are logged with its path.
@@ -166,12 +203,36 @@ impl Config {
                     });
                     continue;
                 }
+                match (name.as_str(), key.as_str()) {
+                    ("brightness", "step") => {
+                        self.brightness.step = step(value).unwrap_or_else(|| {
+                            log::warn!(
+                                target: LOG,
+                                "{file}: [brightness] step must be an integer from 1 to 100;                                  using {DEFAULT_STEP}"
+                            );
+                            DEFAULT_STEP
+                        });
+                        continue;
+                    }
+                    ("brightness", "ddc_exclude") => {
+                        match string_list(value) {
+                            Some(list) => self.brightness.ddc_exclude = list,
+                            None => log::warn!(
+                                target: LOG,
+                                "{file}: [brightness] ddc_exclude must be a list of strings; ignored"
+                            ),
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
                 let target = match (name.as_str(), key.as_str()) {
                     ("focus", "enabled") => &mut self.focus.enabled,
                     ("focus", "stay_in_workspace") => &mut self.focus.stay_in_workspace,
                     ("workspace-memory", "enabled") => &mut self.workspace_memory,
                     ("gestures", "enabled") => &mut self.gestures,
                     ("clipboard", "enabled") => &mut self.clipboard.enabled,
+                    ("brightness", "enabled") => &mut self.brightness.enabled,
                     _ => {
                         log::warn!(target: LOG, "{file}: unknown key '{key}' in [{name}]; ignored");
                         continue;
@@ -195,6 +256,25 @@ fn history_size(value: &toml::Value) -> Option<usize> {
         .as_integer()
         .and_then(|size| usize::try_from(size).ok())
         .filter(|size| *size > 0)
+}
+
+/// A brightness step: a whole percentage from 1 to 100.
+fn step(value: &toml::Value) -> Option<u32> {
+    value
+        .as_integer()
+        .and_then(|step| u32::try_from(step).ok())
+        .filter(|step| (1..=100).contains(step))
+}
+
+/// A list of strings, without blanks around them or empty entries.
+fn string_list(value: &toml::Value) -> Option<Vec<String>> {
+    value
+        .as_array()?
+        .iter()
+        .map(|entry| entry.as_str().map(str::trim))
+        .filter(|entry| entry != &Some(""))
+        .map(|entry| entry.map(String::from))
+        .collect()
 }
 
 /// The drop-in files that apply, in the order they are applied.
@@ -269,11 +349,12 @@ mod tests {
         let mut config = off.clone();
         config.focus.stay_in_workspace = true;
         assert!(!config.any_enabled());
-        let switches: [fn(&mut Config); 4] = [
+        let switches: [fn(&mut Config); 5] = [
             |config| config.focus.enabled = true,
             |config| config.workspace_memory = true,
             |config| config.gestures = true,
             |config| config.clipboard.enabled = true,
+            |config| config.brightness.enabled = true,
         ];
         for set in switches {
             let mut config = off.clone();
@@ -312,6 +393,7 @@ mod tests {
                 workspace_memory: true,
                 gestures: false,
                 clipboard: ClipboardConfig::default(),
+                brightness: BrightnessConfig::default(),
             }
         );
     }
@@ -422,5 +504,56 @@ mod tests {
             assert!(config.clipboard.enabled);
             assert_eq!(config.clipboard.history_size, DEFAULT_HISTORY_SIZE, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_brightness_table() {
+        let scratch = Scratch::new("brightness");
+        let dir = scratch.layer(
+            "conf.d",
+            &[
+                ("65-on.toml", "[brightness]\nenabled = true\n"),
+                (
+                    "90-mine.toml",
+                    "[brightness]\nstep = 10\nddc_exclude = [\" DELL U2415 \", \"\", \"7MT0186\"]\n",
+                ),
+            ],
+        );
+        let config = Config::load_from(&[dir]);
+        assert!(config.any_enabled());
+        assert_eq!(
+            config.brightness,
+            BrightnessConfig {
+                enabled: true,
+                step: 10,
+                ddc_exclude: vec!["DELL U2415".into(), "7MT0186".into()],
+            }
+        );
+        // Off by default, with a 5 % step.
+        assert_eq!(Config::load_from(&[]).brightness.step, 5);
+        assert!(!Config::load_from(&[]).brightness.enabled);
+        for (number, bad) in ["0", "101", "-5", "\"5\"", "2.5"].iter().enumerate() {
+            let dir = scratch.layer(
+                &format!("bad-{number}"),
+                &[("10.toml", &format!("[brightness]\nstep = {bad}\n"))],
+            );
+            assert_eq!(
+                Config::load_from(&[dir]).brightness.step,
+                DEFAULT_STEP,
+                "{bad}"
+            );
+        }
+        let dir = scratch.layer(
+            "bad-list",
+            &[
+                ("10.toml", "[brightness]\nddc_exclude = [\"A\"]\n"),
+                ("20.toml", "[brightness]\nddc_exclude = [\"B\", 3]\n"),
+                ("30.toml", "[brightness]\nddc_exclude = \"C\"\n"),
+            ],
+        );
+        assert_eq!(
+            Config::load_from(&[dir]).brightness.ddc_exclude,
+            vec!["A".to_string()]
+        );
     }
 }
