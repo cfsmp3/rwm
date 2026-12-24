@@ -44,6 +44,9 @@ enabled = true
 [clipboard]
 enabled = true
 history_size = 100
+
+[workspace-step]
+enabled = true
 ```
 
 Log lines go to stderr as `rwm: <component>: <message>`. Only warnings and errors are logged unless the daemon runs with `--verbose`.
@@ -77,6 +80,26 @@ The direction is the axis the fingers moved furthest along; cancelled swipes are
 ### clipboard (i3 and sway)
 
 Records copies to the clipboard in a history, and keeps the clipboard content when the application that copied it exits. See below.
+
+### workspace-step (i3 and sway)
+
+Next and previous workspace keys that can stop at the first and the last workspace instead of wrapping around. A press is requested by a binding whose command is `nop rwm workspace-step next|prev|next_on_output|prev_on_output` (no process starts per key press):
+
+```
+bindsym $mod+Tab nop rwm workspace-step next
+bindsym $mod+Shift+Tab nop rwm workspace-step prev
+bindsym $mod+Ctrl+Tab nop rwm workspace-step next_on_output
+bindsym $mod+Ctrl+Shift+Tab nop rwm workspace-step prev_on_output
+```
+
+Every press reads the resource `wm.workspace.wrap`, so a change applies to the next press without a reload: under i3 from the X resource database, as `set_from_resource` reads it, and under sway from trawl (`trawlcat`).
+
+- Unset, or any value other than `no` or `false` (blanks around it and letter case ignored): the window manager's own `workspace next|prev|next_on_output|prev_on_output` runs, which wraps around.
+- `no` or `false`: the step stops at the ends. `next` and `prev` follow the numbered workspaces by number (those sharing a number in the window manager's order), then the named ones in the window manager's order; `next_on_output` and `prev_on_output` follow the workspaces of the focused output in the window manager's order. Past the last or before the first workspace nothing is sent to the window manager, so the focus and `workspace_auto_back_and_forth` are left alone. Workspace names reach the window manager quoted for its own parser; under sway, a workspace named like a keyword of its `workspace` command (`output`, `gaps`, `--no-auto-back-and-forth`) is reached through its output or the window it would focus.
+
+The daemon carries out the presses one at a time, in the order the window manager reported them, each from where the previous one left the focus, so fast repeats and mixed next and previous presses each count once.
+
+In Regolith, the `regolith-wm-workspace-step` package of regolith-wm-config binds the eight next and previous workspace keys to the module and switches it on. The module replaces the `regolith-workspace-step` script proposed in regolith-wm-config#138.
 
 ## Clipboard history and emoji picker
 

@@ -11,6 +11,7 @@ pub mod ipc;
 pub mod runtime;
 pub mod tree;
 pub mod workspace_memory;
+pub mod workspace_step;
 pub mod x;
 
 /// Whitespace as Python's `str.isspace` sees it, for parsing done the way

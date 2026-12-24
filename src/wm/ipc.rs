@@ -28,6 +28,7 @@ const MAX_PAYLOAD: usize = 64 << 20;
 const EVENT_BIT: u32 = 1 << 31;
 
 const RUN_COMMAND: u32 = 0;
+const GET_WORKSPACES: u32 = 1;
 const SUBSCRIBE: u32 = 2;
 const GET_TREE: u32 = 4;
 const GET_VERSION: u32 = 7;
@@ -274,6 +275,19 @@ pub struct Version {
     pub human_readable: String,
 }
 
+/// One workspace of a `GET_WORKSPACES` reply.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceInfo {
+    pub id: i64,
+    /// -1 (i3) or absent for a workspace without a number.
+    pub num: Option<i64>,
+    pub name: String,
+    pub output: Option<String>,
+    pub focused: bool,
+    pub visible: bool,
+}
+
 impl CommandClient {
     pub async fn connect(path: &Path) -> io::Result<CommandClient> {
         let mut stream = UnixStream::connect(path).await?;
@@ -324,6 +338,11 @@ impl CommandClient {
         let reply = self
             .request(RUN_COMMAND, command.as_bytes().to_vec())
             .await?;
+        decode(&reply)
+    }
+
+    pub async fn get_workspaces(&self) -> io::Result<Vec<WorkspaceInfo>> {
+        let reply = self.request(GET_WORKSPACES, Vec::new()).await?;
         decode(&reply)
     }
 
@@ -400,5 +419,28 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(event, Event::Workspace { change, current: None } if change == "reload"));
+    }
+
+    #[test]
+    fn workspaces_decode() {
+        let workspaces: Vec<WorkspaceInfo> = decode(
+            br#"[{"id":7,"num":1,"name":"1","visible":true,"focused":true,"output":"DP-1",
+                  "rect":{},"urgent":false},
+                 {"id":8,"num":-1,"name":"web","visible":false,"focused":false,"output":"DP-2"},
+                 {"name":"bare"}]"#,
+        )
+        .unwrap();
+        assert_eq!(workspaces[0].id, 7);
+        assert_eq!(workspaces[0].num, Some(1));
+        assert!(workspaces[0].focused && workspaces[0].visible);
+        assert_eq!(workspaces[0].output.as_deref(), Some("DP-1"));
+        assert_eq!(
+            (workspaces[1].name.as_str(), workspaces[1].num),
+            ("web", Some(-1))
+        );
+        assert_eq!(
+            (workspaces[2].num, workspaces[2].output.as_deref()),
+            (None, None)
+        );
     }
 }

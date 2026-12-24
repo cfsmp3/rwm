@@ -34,6 +34,7 @@ use super::gestures::Gestures;
 use super::ipc::{self, CommandClient, Event, EventStream};
 use super::runtime::{self, Instance};
 use super::workspace_memory::WorkspaceMemory;
+use super::workspace_step;
 use super::x::XConnection;
 use crate::cli::{self, Common};
 use crate::clipboard::{Clipboard, Content};
@@ -68,6 +69,7 @@ reload:
   [workspace-memory]  enabled (i3 only)
   [gestures]          enabled (i3 only)
   [clipboard]         enabled, history_size
+  [workspace-step]    enabled
 
 Options:
   --verbose      also log informational messages
@@ -303,6 +305,7 @@ impl Daemon {
     fn any_module_on(&self) -> bool {
         self.config.focus.enabled
             || self.config.clipboard.enabled
+            || self.config.workspace_step
             || (self.wm == Wm::I3 && (self.config.workspace_memory || self.config.gestures))
     }
 
@@ -311,7 +314,32 @@ impl Daemon {
         self.wm == Wm::I3
             && (self.config.workspace_memory
                 || self.config.gestures
-                || self.config.clipboard.enabled)
+                || self.config.clipboard.enabled
+                || self.config.workspace_step)
+    }
+
+    /// Carries out a press of a next or previous workspace key, once the
+    /// presses before it are done.
+    async fn step_workspace(&mut self, direction: workspace_step::Direction) {
+        if !self.config.workspace_step {
+            log::info!(target: "workspace-step", "press ignored: the module is off");
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            log::warn!(
+                target: "workspace-step",
+                "not connected to the window manager; press dropped"
+            );
+            return;
+        };
+        let wrap = match self.wm {
+            Wm::I3 => {
+                self.ensure_x();
+                workspace_step::x_resource(self.x.as_ref())
+            }
+            Wm::Sway => workspace_step::trawl_resource().await,
+        };
+        workspace_step::press(&client, direction, self.wm == Wm::Sway, &wrap).await;
     }
 
     fn link(&self) -> Option<Link> {
@@ -447,6 +475,12 @@ impl Daemon {
             (None, false) => {}
         }
 
+        match (previous.workspace_step, config.workspace_step) {
+            (false, true) => log::info!(target: "workspace-step", "on"),
+            (true, false) => log::info!(target: "workspace-step", "off"),
+            _ => {}
+        }
+
         if !self.wants_x() && self.x.take().is_some() {
             log::info!(target: LOG, "closed the X connection");
         }
@@ -557,6 +591,11 @@ impl Daemon {
                         Some(focus) => focus.press(),
                         None => log::info!(target: "focus", "toggle ignored: the module is off"),
                     }
+                }
+                // One press at a time, in the order the window manager
+                // reported them: the next event waits until this one is done.
+                for direction in workspace_step::binding_presses(&command) {
+                    self.step_workspace(direction).await;
                 }
             }
             Event::Shutdown { change } => {

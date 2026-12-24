@@ -26,6 +26,9 @@
 //! [clipboard]
 //! enabled = true
 //! history_size = 100
+//!
+//! [workspace-step]
+//! enabled = true
 //! ```
 //!
 //! With no files, every module is off.
@@ -41,7 +44,13 @@ const LOG: &str = "config";
 pub const SYSTEM_DIRS: &[&str] = &["/usr/share/regolith/rwm/conf.d", "/etc/regolith/rwm/conf.d"];
 const USER_DIR: &str = "regolith/rwm/conf.d";
 /// The module tables.
-const MODULES: &[&str] = &["focus", "workspace-memory", "gestures", "clipboard"];
+const MODULES: &[&str] = &[
+    "focus",
+    "workspace-memory",
+    "gestures",
+    "clipboard",
+    "workspace-step",
+];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
@@ -49,6 +58,7 @@ pub struct Config {
     pub workspace_memory: bool,
     pub gestures: bool,
     pub clipboard: ClipboardConfig,
+    pub workspace_step: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,7 +139,11 @@ impl Config {
 
     /// Whether any module is switched on, whichever window manager runs.
     pub fn any_enabled(&self) -> bool {
-        self.focus.enabled || self.workspace_memory || self.gestures || self.clipboard.enabled
+        self.focus.enabled
+            || self.workspace_memory
+            || self.gestures
+            || self.clipboard.enabled
+            || self.workspace_step
     }
 
     /// Applies one file's contents; problems are logged with its path.
@@ -172,6 +186,7 @@ impl Config {
                     ("workspace-memory", "enabled") => &mut self.workspace_memory,
                     ("gestures", "enabled") => &mut self.gestures,
                     ("clipboard", "enabled") => &mut self.clipboard.enabled,
+                    ("workspace-step", "enabled") => &mut self.workspace_step,
                     _ => {
                         log::warn!(target: LOG, "{file}: unknown key '{key}' in [{name}]; ignored");
                         continue;
@@ -269,11 +284,12 @@ mod tests {
         let mut config = off.clone();
         config.focus.stay_in_workspace = true;
         assert!(!config.any_enabled());
-        let switches: [fn(&mut Config); 4] = [
+        let switches: [fn(&mut Config); 5] = [
             |config| config.focus.enabled = true,
             |config| config.workspace_memory = true,
             |config| config.gestures = true,
             |config| config.clipboard.enabled = true,
+            |config| config.workspace_step = true,
         ];
         for set in switches {
             let mut config = off.clone();
@@ -312,6 +328,7 @@ mod tests {
                 workspace_memory: true,
                 gestures: false,
                 clipboard: ClipboardConfig::default(),
+                workspace_step: false,
             }
         );
     }
@@ -381,6 +398,34 @@ mod tests {
         assert!(config.focus.enabled);
         assert!(config.workspace_memory);
         assert!(!config.gestures);
+    }
+
+    #[test]
+    fn the_workspace_step_table() {
+        assert!(!Config::load_from(&[]).workspace_step);
+        let scratch = Scratch::new("workspace-step");
+        let dir = scratch.layer(
+            "conf.d",
+            &[
+                (
+                    "30_workspace_step.toml",
+                    "[workspace-step]\nenabled = true\n",
+                ),
+                (
+                    "40-bad.toml",
+                    "[workspace-step]\nenabled = \"no\"\nwrap = false\n",
+                ),
+            ],
+        );
+        let config = Config::load_from(&[dir]);
+        assert!(config.workspace_step);
+        assert!(config.any_enabled());
+        let off = scratch.layer(
+            "off",
+            &[("90-off.toml", "[workspace-step]\nenabled = false\n")],
+        );
+        let config = Config::load_from(&[scratch.0.join("conf.d"), off]);
+        assert!(!config.workspace_step);
     }
 
     #[test]
