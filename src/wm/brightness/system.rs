@@ -3,7 +3,7 @@
 
 use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::pin::Pin;
 use std::process::Stdio;
 use std::time::Duration;
@@ -104,10 +104,7 @@ impl System for Host {
     }
 
     fn connectors(&self) -> Vec<Connector> {
-        sysfs::read_connectors(
-            &PathBuf::from(sysfs::DRM_CLASS),
-            &PathBuf::from(sysfs::BACKLIGHT_CLASS),
-        )
+        sysfs::read_connectors(Path::new(sysfs::DRM_CLASS))
     }
 
     fn x_edids(&self, names: &[String]) -> XEdids {

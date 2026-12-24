@@ -7,7 +7,6 @@ use std::path::Path;
 use crate::wm::edid::{self, Identity};
 
 pub const DRM_CLASS: &str = "/sys/class/drm";
-pub const BACKLIGHT_CLASS: &str = "/sys/class/backlight";
 /// Connector types of built-in panels.
 const PANEL_TYPES: &[&str] = &["eDP", "LVDS", "DSI"];
 /// An EDID base block: what the X server reports, and enough to tell
@@ -45,7 +44,7 @@ impl Connector {
     }
 
     /// The name without the card: `DP-1`.
-    pub fn short(&self) -> &str {
+    fn short(&self) -> &str {
         match self.name.split_once('-') {
             Some((_, rest)) if !rest.is_empty() => rest,
             _ => &self.name,
@@ -112,10 +111,11 @@ pub fn is_panel_name(name: &str) -> bool {
 
 fn i2c_bus(name: &str) -> Option<u32> {
     let number = name.strip_prefix("i2c-")?;
-    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    number.parse().ok()
+    // parse() alone would take "+4".
+    number
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| number.parse().ok())?
 }
 
 /// The I2C bus of a device path such as `/dev/i2c-4`.
@@ -131,56 +131,49 @@ fn is_connector_entry(name: &str) -> bool {
     })
 }
 
-/// The connectors in `root` (`/sys/class/drm`), with their EDID, I2C buses
-/// and backlight device (a child that is a device of `backlights`).
-pub fn read_connectors(root: &Path, backlights: &Path) -> Vec<Connector> {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = entries
+/// The entries of a directory, sorted; none when it can't be read.
+fn entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
         .flatten()
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| is_connector_entry(name))
         .collect();
     names.sort();
-    let devices: BTreeSet<String> = std::fs::read_dir(backlights)
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .collect()
+    names
+}
+
+/// The last component of a symlink's target: `i2c-4` for a connector's
+/// `ddc`, `backlight` for the `subsystem` of a backlight device.
+fn link_name(link: &Path) -> Option<String> {
+    let target = std::fs::read_link(link).ok()?;
+    Some(target.file_name()?.to_string_lossy().into_owned())
+}
+
+/// The connectors in `root` (`/sys/class/drm`), with their EDID, I2C buses
+/// (`i2c-N` children, and the bus `ddc` links to) and backlight device (a
+/// child whose subsystem is `backlight`).
+///
+/// Plain file reads rather than libudev: libudev cuts a binary attribute
+/// such as `edid` at its first NUL byte (an EDID starts with one) and
+/// doesn't follow a link such as `ddc`, so both would need these reads
+/// anyway.
+pub fn read_connectors(root: &Path) -> Vec<Connector> {
+    entries(root)
+        .into_iter()
+        .filter(|name| is_connector_entry(name))
+        .map(|name| {
+            let path = root.join(&name);
+            let children = entries(&path);
+            let mut buses: BTreeSet<u32> = children.iter().filter_map(|c| i2c_bus(c)).collect();
+            buses.extend(link_name(&path.join("ddc")).and_then(|n| i2c_bus(&n)));
+            let backlight = children.into_iter().find(|child| {
+                link_name(&path.join(child).join("subsystem")).as_deref() == Some("backlight")
+            });
+            let edid = std::fs::read(path.join("edid")).unwrap_or_default();
+            Connector::new(&name, edid, buses, backlight)
         })
-        .unwrap_or_default();
-    let mut connectors = Vec::new();
-    for name in names {
-        let path = root.join(&name);
-        let Ok(children) = std::fs::read_dir(&path) else {
-            continue;
-        };
-        let mut children: Vec<String> = children
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect();
-        children.sort();
-        let edid = std::fs::read(path.join("edid")).unwrap_or_default();
-        let mut buses: BTreeSet<u32> = children.iter().filter_map(|c| i2c_bus(c)).collect();
-        let ddc = path.join("ddc");
-        if ddc.is_symlink() {
-            if let Some(bus) = std::fs::canonicalize(&ddc).ok().and_then(|target| {
-                target
-                    .file_name()
-                    .and_then(|n| i2c_bus(&n.to_string_lossy()))
-            }) {
-                buses.insert(bus);
-            }
-        }
-        let backlight = children
-            .iter()
-            .find(|child| devices.contains(*child) && path.join(child).is_dir())
-            .cloned();
-        connectors.push(Connector::new(&name, edid, buses, backlight));
-    }
-    connectors
+        .collect()
 }
 
 /// The output that has the focus, as the window manager reports it, with
@@ -311,19 +304,18 @@ mod tests {
             assert!(!is_panel_name(name), "{name}");
         }
         assert_eq!(i2c_bus_of_path("/dev/i2c-4"), Some(4));
-        assert_eq!(i2c_bus_of_path("/dev/i2c-x"), None);
+        for path in ["/dev/i2c-x", "/dev/i2c-", "/dev/i2c-+4"] {
+            assert_eq!(i2c_bus_of_path(path), None, "{path}");
+        }
     }
 
-    /// `/sys/class/drm` and `/sys/class/backlight` of a laptop with three
-    /// screens: the panel, a Dell on its DDC link, an LG on its DP AUX
-    /// adapter, and an ACME without DDC/CI.
-    pub fn laptop(name: &str) -> (SysfsScratch, std::path::PathBuf, std::path::PathBuf) {
+    /// `/sys/class/drm` of a laptop with four screens: the panel, a Dell on
+    /// its DDC link, an LG on its DP AUX adapter, and an ACME without DDC/CI.
+    pub fn laptop(name: &str) -> (SysfsScratch, std::path::PathBuf) {
         let root =
             std::env::temp_dir().join(format!("rwm-brightness-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let drm = root.join("drm");
-        let backlights = root.join("backlight");
-        std::fs::create_dir_all(backlights.join("intel_backlight")).unwrap();
         std::fs::create_dir_all(root.join("devices/i2c-4")).unwrap();
         let connector = |name: &str, data: Vec<u8>, children: &[&str], ddc: Option<&str>| {
             let dir = drm.join(name);
@@ -331,10 +323,21 @@ mod tests {
             std::fs::write(dir.join("edid"), data).unwrap();
             for child in children {
                 std::fs::create_dir_all(dir.join(child)).unwrap();
+                let subsystem = if child.starts_with("i2c-") {
+                    "i2c"
+                } else {
+                    "backlight"
+                };
+                std::os::unix::fs::symlink(
+                    root.join("class").join(subsystem),
+                    dir.join(child).join("subsystem"),
+                )
+                .unwrap();
             }
             if let Some(ddc) = ddc {
-                std::os::unix::fs::symlink(root.join("devices").join(ddc), dir.join("ddc"))
-                    .unwrap();
+                // Relative, as the kernel makes it.
+                let target = std::path::Path::new("../../devices").join(ddc);
+                std::os::unix::fs::symlink(target, dir.join("ddc")).unwrap();
             }
         };
         connector(
@@ -364,13 +367,13 @@ mod tests {
         // The card itself and a render node are not connectors.
         std::fs::create_dir_all(drm.join("card1")).unwrap();
         std::fs::create_dir_all(drm.join("renderD128")).unwrap();
-        (SysfsScratch(root), drm, backlights)
+        (SysfsScratch(root), drm)
     }
 
     #[test]
     fn connectors_are_read_from_sysfs() {
-        let (scratch, drm, backlights) = laptop("read");
-        let connectors = read_connectors(&drm, &backlights);
+        let (scratch, drm) = laptop("read");
+        let connectors = read_connectors(&drm);
         let summary: Vec<(&str, Vec<u32>, Option<&str>, bool)> = connectors
             .iter()
             .map(|c| {
@@ -395,13 +398,13 @@ mod tests {
             connectors[0].identity.as_ref().map(|id| id.model.as_str()),
             Some("DELL U2415")
         );
-        assert!(read_connectors(&scratch.0.join("nothing"), &backlights).is_empty());
+        assert!(read_connectors(&scratch.0.join("nothing")).is_empty());
     }
 
     #[test]
     fn outputs_find_their_connector() {
-        let (_scratch, drm, backlights) = laptop("match");
-        let connectors = read_connectors(&drm, &backlights);
+        let (_scratch, drm) = laptop("match");
+        let connectors = read_connectors(&drm);
         let find = |output: Output| connector_for(&output, &connectors).map(|c| c.name.clone());
         // sway: the kernel's names
         for (name, connector) in [

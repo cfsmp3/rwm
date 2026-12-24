@@ -855,9 +855,9 @@ mod tests {
 
     impl World {
         fn new(name: &str, wm: Wm, detect: &str, exclude: &[&str]) -> World {
-            let (scratch, drm, backlights) = laptop(name);
+            let (scratch, drm) = laptop(name);
             let fake = Rc::new(Fake::default());
-            *fake.connectors.borrow_mut() = sysfs::read_connectors(&drm, &backlights);
+            *fake.connectors.borrow_mut() = sysfs::read_connectors(&drm);
             *fake.detect.borrow_mut() = detect.to_string();
             let settings = BrightnessConfig {
                 enabled: true,
@@ -1280,9 +1280,9 @@ mod tests {
     #[test]
     fn the_module_takes_presses_in_order_and_shows_their_levels() {
         local(async {
-            let (_scratch, drm, backlights) = laptop("module");
+            let (_scratch, drm) = laptop("module");
             let fake = Rc::new(Fake::default());
-            *fake.connectors.borrow_mut() = sysfs::read_connectors(&drm, &backlights);
+            *fake.connectors.borrow_mut() = sysfs::read_connectors(&drm);
             *fake.detect.borrow_mut() = detect_2x();
             let config = BrightnessConfig {
                 enabled: true,
