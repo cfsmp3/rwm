@@ -28,6 +28,7 @@ const MAX_PAYLOAD: usize = 64 << 20;
 const EVENT_BIT: u32 = 1 << 31;
 
 const RUN_COMMAND: u32 = 0;
+const GET_WORKSPACES: u32 = 1;
 const SUBSCRIBE: u32 = 2;
 const GET_TREE: u32 = 4;
 const GET_VERSION: u32 = 7;
@@ -318,6 +319,18 @@ impl CommandClient {
         let reply = self.request(GET_TREE, Vec::new()).await?;
         let raw: RawNode = decode(&reply)?;
         Ok(Tree::new(raw))
+    }
+
+    /// The tree, decoded into the caller's own view of a container.
+    pub async fn get_tree_as<T: serde::de::DeserializeOwned>(&self) -> io::Result<T> {
+        let reply = self.request(GET_TREE, Vec::new()).await?;
+        decode(&reply)
+    }
+
+    /// The workspaces, decoded into the caller's own view of one.
+    pub async fn get_workspaces_as<T: serde::de::DeserializeOwned>(&self) -> io::Result<T> {
+        let reply = self.request(GET_WORKSPACES, Vec::new()).await?;
+        decode(&reply)
     }
 
     pub async fn command(&self, command: &str) -> io::Result<Vec<Outcome>> {

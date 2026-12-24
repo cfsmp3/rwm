@@ -5,6 +5,7 @@ pub mod config;
 pub mod control;
 pub mod daemon;
 pub mod edid;
+pub mod floating_fit;
 pub mod focus;
 pub mod gestures;
 pub mod ipc;

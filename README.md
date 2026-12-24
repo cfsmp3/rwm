@@ -41,6 +41,10 @@ enabled = true
 [gestures]
 enabled = true
 
+[floating-fit]
+enabled = true
+max_size = "100% x 100%"
+
 [clipboard]
 enabled = true
 history_size = 100
@@ -73,6 +77,20 @@ exec_always --no-startup-id rwm gestures \
 ```
 
 The direction is the axis the fingers moved furthest along; cancelled swipes are ignored. Commands go to i3 over the daemon's IPC connection. The module takes the swipes only while at least one of them is bound to a command: until `rwm gestures` has run, it leaves them, and any other program that holds them, alone. Under sway the module stays off; sway has `bindgesture`.
+
+### floating-fit (i3 and sway)
+
+Keeps floating windows inside the screen they are on. With `floating_maximum_size -1 x -1`, as Regolith sets it, a floating window gets whatever size it asks for, so on a small or scaled screen a dialog can open with its title bar above the top edge and its buttons under the bar; and a window left on a larger monitor stays off screen when the layout changes. `floating_maximum_size` alone can't fix that: it is one size for every output, ignores bars, and isn't applied again when a window moves.
+
+The module fits a floating window to its workspace's usable area (the output minus bars) when it opens floating or is floated, when it lands on another output, and when its output shrinks or goes away:
+
+- a frame larger than the cap is shrunk to it, rounded down to the window's size increments, and centred;
+- a window that sticks out of the usable area is centred at its size;
+- a window whose minimum size doesn't fit keeps it, flush with the top-left of the usable area, so its title bar stays on screen.
+
+Windows that already fit, tiled, fullscreen and scratchpad windows, and X11 windows with a user-specified size (`USSize`, such as `xterm -geometry`) are left alone, and a window the user moves or resizes afterwards stays where the user put it. `max_size` sets a smaller cap, as `"<w> x <h>"` with pixel counts or whole percentages of the usable area (`"90% x 80%"`); the default is the whole usable area.
+
+It works on the daemon's IPC connections, from the window, workspace and output events the daemon receives anyway. Minimum sizes and increments of X11 windows come from `WM_NORMAL_HINTS`: under i3 over the daemon's X connection, under sway over a connection to Xwayland opened when an Xwayland window first needs fitting. sway's `resize` command doesn't apply a native Wayland window's minimum size, so after shrinking one the module watches the size the client commits for a second and places the window again by that size.
 
 ### clipboard (i3 and sway)
 

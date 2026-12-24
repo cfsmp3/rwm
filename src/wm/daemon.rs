@@ -29,6 +29,7 @@ use tokio::time::Instant;
 
 use super::config::{self, Config};
 use super::control::{self, Request};
+use super::floating_fit::FloatingFit;
 use super::focus::{self, Focus, Link, Trigger};
 use super::gestures::Gestures;
 use super::ipc::{self, CommandClient, Event, EventStream};
@@ -67,6 +68,7 @@ reload:
   [focus]             enabled, stay_in_workspace
   [workspace-memory]  enabled (i3 only)
   [gestures]          enabled (i3 only)
+  [floating-fit]      enabled, max_size
   [clipboard]         enabled, history_size
 
 Options:
@@ -259,6 +261,7 @@ struct Daemon {
     focus: Option<Focus>,
     workspace_memory: Option<WorkspaceMemory>,
     gestures: Option<Gestures>,
+    floating_fit: Option<FloatingFit>,
     clipboard: Option<Clipboard>,
     /// When the clipboard module last started over after its Wayland
     /// connection ended.
@@ -302,6 +305,7 @@ impl Daemon {
     /// Whether any module is on for this window manager.
     fn any_module_on(&self) -> bool {
         self.config.focus.enabled
+            || self.config.floating_fit.enabled
             || self.config.clipboard.enabled
             || (self.wm == Wm::I3 && (self.config.workspace_memory || self.config.gestures))
     }
@@ -311,6 +315,7 @@ impl Daemon {
         self.wm == Wm::I3
             && (self.config.workspace_memory
                 || self.config.gestures
+                || self.config.floating_fit.enabled
                 || self.config.clipboard.enabled)
     }
 
@@ -408,6 +413,24 @@ impl Daemon {
                 log::info!(target: "workspace-memory", "off");
             }
             _ => {}
+        }
+
+        match (&mut self.floating_fit, config.floating_fit.enabled) {
+            (None, true) => {
+                let mut module =
+                    FloatingFit::new(self.wm == Wm::Sway, config.floating_fit.max_size);
+                if let Some(client) = &self.client {
+                    module.attach(client, self.x.as_ref()).await;
+                }
+                self.floating_fit = Some(module);
+                log::info!(target: "floating-fit", "on");
+            }
+            (Some(module), true) => module.set_max_size(config.floating_fit.max_size),
+            (Some(_), false) => {
+                self.floating_fit = None;
+                log::info!(target: "floating-fit", "off");
+            }
+            (None, false) => {}
         }
 
         // ensure_x() has started the gestures module if it is on.
@@ -527,6 +550,9 @@ impl Daemon {
     /// Handles one window-manager event; returns an exit status to leave
     /// with.
     async fn on_event(&mut self, event: Event, shutdown: &mut Option<String>) -> Option<u8> {
+        if let (Some(module), Some(client)) = (&mut self.floating_fit, &self.client) {
+            module.on_event(client, self.x.as_ref(), &event).await;
+        }
         match event {
             Event::Window { change, container } => {
                 if let Some(focus) = &self.focus {
@@ -631,6 +657,10 @@ impl Daemon {
         }
         if let Some(module) = &mut self.workspace_memory {
             module.attach();
+        }
+        // i3 gave every container a new id.
+        if let (Some(module), Some(client)) = (&mut self.floating_fit, &self.client) {
+            module.attach(client, self.x.as_ref()).await;
         }
         self.update_memory(true).await;
         // i3 read its configuration again; so do the modules.
@@ -784,6 +814,7 @@ async fn run() -> u8 {
         focus: None,
         workspace_memory: None,
         gestures: None,
+        floating_fit: None,
         clipboard: None,
         clipboard_restarted: None,
         x: None,
@@ -812,6 +843,7 @@ async fn run() -> u8 {
             }
         }
         let gestures_deadline = daemon.gestures.as_ref().and_then(Gestures::deadline);
+        let floating_fit_deadline = daemon.floating_fit.as_ref().and_then(FloatingFit::deadline);
         let clipboard_deadline = daemon.clipboard.as_ref().and_then(Clipboard::deadline);
         // One value per loop turn, consumed at once: boxing the event would
         // only add an allocation per event.
@@ -824,6 +856,7 @@ async fn run() -> u8 {
             HandOver(Content, oneshot::Sender<control::Reply>),
             Terminate(&'static str),
             GesturesDeadline,
+            FloatingFitDeadline,
             ClipboardDeadline,
             ClipboardStopped,
             Reconnect(Step),
@@ -841,6 +874,7 @@ async fn run() -> u8 {
             _ = int_signal.recv() => Input::Terminate("SIGINT"),
             _ = hup_signal.recv() => Input::Terminate("SIGHUP"),
             () = sleep_until(gestures_deadline) => Input::GesturesDeadline,
+            () = sleep_until(floating_fit_deadline) => Input::FloatingFitDeadline,
             () = sleep_until(clipboard_deadline) => Input::ClipboardDeadline,
             () = clipboard_stopped(daemon.clipboard.as_mut()) => Input::ClipboardStopped,
             step = reconnect_step(&mut reconnect) => Input::Reconnect(step),
@@ -868,6 +902,11 @@ async fn run() -> u8 {
             Input::GesturesDeadline => {
                 if let (Some(gestures), Some(x)) = (&mut daemon.gestures, &daemon.x) {
                     gestures.on_deadline(x);
+                }
+            }
+            Input::FloatingFitDeadline => {
+                if let (Some(module), Some(client)) = (&mut daemon.floating_fit, &daemon.client) {
+                    module.on_deadline(client, daemon.x.as_ref()).await;
                 }
             }
             Input::ClipboardDeadline => {

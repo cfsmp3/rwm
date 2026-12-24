@@ -23,6 +23,10 @@
 //! [gestures]
 //! enabled = true
 //!
+//! [floating-fit]
+//! enabled = true
+//! max_size = "100% x 100%"
+//!
 //! [clipboard]
 //! enabled = true
 //! history_size = 100
@@ -34,6 +38,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use super::floating_fit::{MaxSize, DEFAULT_MAX_SIZE};
 use crate::clipboard::DEFAULT_HISTORY_SIZE;
 
 const LOG: &str = "config";
@@ -41,14 +46,37 @@ const LOG: &str = "config";
 pub const SYSTEM_DIRS: &[&str] = &["/usr/share/regolith/rwm/conf.d", "/etc/regolith/rwm/conf.d"];
 const USER_DIR: &str = "regolith/rwm/conf.d";
 /// The module tables.
-const MODULES: &[&str] = &["focus", "workspace-memory", "gestures", "clipboard"];
+const MODULES: &[&str] = &[
+    "focus",
+    "workspace-memory",
+    "gestures",
+    "floating-fit",
+    "clipboard",
+];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
     pub focus: FocusConfig,
     pub workspace_memory: bool,
     pub gestures: bool,
+    pub floating_fit: FloatingFitConfig,
     pub clipboard: ClipboardConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FloatingFitConfig {
+    pub enabled: bool,
+    /// The largest frame a floating window keeps.
+    pub max_size: MaxSize,
+}
+
+impl Default for FloatingFitConfig {
+    fn default() -> FloatingFitConfig {
+        FloatingFitConfig {
+            enabled: false,
+            max_size: DEFAULT_MAX_SIZE,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,7 +157,11 @@ impl Config {
 
     /// Whether any module is switched on, whichever window manager runs.
     pub fn any_enabled(&self) -> bool {
-        self.focus.enabled || self.workspace_memory || self.gestures || self.clipboard.enabled
+        self.focus.enabled
+            || self.workspace_memory
+            || self.gestures
+            || self.floating_fit.enabled
+            || self.clipboard.enabled
     }
 
     /// Applies one file's contents; problems are logged with its path.
@@ -166,11 +198,24 @@ impl Config {
                     });
                     continue;
                 }
+                if (name.as_str(), key.as_str()) == ("floating-fit", "max_size") {
+                    self.floating_fit.max_size =
+                        value.as_str().and_then(MaxSize::parse).unwrap_or_else(|| {
+                            log::warn!(
+                                target: LOG,
+                                "{file}: [floating-fit] max_size must be a string \"<w> x <h>\" \
+                                 with pixel counts or whole percentages; using \"100% x 100%\""
+                            );
+                            DEFAULT_MAX_SIZE
+                        });
+                    continue;
+                }
                 let target = match (name.as_str(), key.as_str()) {
                     ("focus", "enabled") => &mut self.focus.enabled,
                     ("focus", "stay_in_workspace") => &mut self.focus.stay_in_workspace,
                     ("workspace-memory", "enabled") => &mut self.workspace_memory,
                     ("gestures", "enabled") => &mut self.gestures,
+                    ("floating-fit", "enabled") => &mut self.floating_fit.enabled,
                     ("clipboard", "enabled") => &mut self.clipboard.enabled,
                     _ => {
                         log::warn!(target: LOG, "{file}: unknown key '{key}' in [{name}]; ignored");
@@ -269,10 +314,11 @@ mod tests {
         let mut config = off.clone();
         config.focus.stay_in_workspace = true;
         assert!(!config.any_enabled());
-        let switches: [fn(&mut Config); 4] = [
+        let switches: [fn(&mut Config); 5] = [
             |config| config.focus.enabled = true,
             |config| config.workspace_memory = true,
             |config| config.gestures = true,
+            |config| config.floating_fit.enabled = true,
             |config| config.clipboard.enabled = true,
         ];
         for set in switches {
@@ -311,6 +357,7 @@ mod tests {
                 },
                 workspace_memory: true,
                 gestures: false,
+                floating_fit: FloatingFitConfig::default(),
                 clipboard: ClipboardConfig::default(),
             }
         );
@@ -381,6 +428,52 @@ mod tests {
         assert!(config.focus.enabled);
         assert!(config.workspace_memory);
         assert!(!config.gestures);
+    }
+
+    #[test]
+    fn the_floating_fit_table_and_its_max_size() {
+        use super::super::floating_fit::Side;
+        let scratch = Scratch::new("floating-fit");
+        let dir = scratch.layer(
+            "conf.d",
+            &[
+                (
+                    "45_floating-window-fit.toml",
+                    "[floating-fit]\nenabled = true\n",
+                ),
+                ("50-cap.toml", "[floating-fit]\nmax_size = \"90% x 800\"\n"),
+            ],
+        );
+        let config = Config::load_from(&[dir]);
+        assert!(config.any_enabled());
+        assert_eq!(
+            config.floating_fit,
+            FloatingFitConfig {
+                enabled: true,
+                max_size: MaxSize {
+                    width: Side::Percent(90),
+                    height: Side::Pixels(800)
+                }
+            }
+        );
+        for (number, bad) in ["\"none\"", "\"0 x 10\"", "90", "true"].iter().enumerate() {
+            let dir = scratch.layer(
+                &format!("bad-{number}"),
+                &[
+                    (
+                        "10-on.toml",
+                        "[floating-fit]\nenabled = true\nmax_size = \"50% x 50%\"\n",
+                    ),
+                    (
+                        "20-bad.toml",
+                        &format!("[floating-fit]\nmax_size = {bad}\n"),
+                    ),
+                ],
+            );
+            let config = Config::load_from(&[dir]);
+            assert!(config.floating_fit.enabled);
+            assert_eq!(config.floating_fit.max_size, DEFAULT_MAX_SIZE, "{bad}");
+        }
     }
 
     #[test]
