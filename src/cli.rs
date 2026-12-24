@@ -38,6 +38,11 @@ pub const COMMANDS: &[Command] = &[
         run: wm::gestures::client_main,
     },
     Command {
+        name: "hide-pointer",
+        summary: "hand the pointer-hiding settings for i3 to the daemon",
+        run: wm::hide_pointer::client_main,
+    },
+    Command {
         name: "clipboard",
         summary: "clipboard history through ilia: pick, delete, clear; copy stdin",
         run: clipboard::command::main,

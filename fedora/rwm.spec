@@ -20,8 +20,9 @@ Suggests:       unicode-emoji
 rwm runs Regolith's window-manager helpers in one small resident process
 for i3 and sway: toggling focus between the two most recently focused
 windows, moving workspaces back to their monitor when it returns (i3),
-touchpad swipe gestures (i3), and a clipboard history that keeps copies
-when the application that made them exits.
+touchpad swipe gestures (i3), hiding the pointer while typing and when it
+is idle (i3), and a clipboard history that keeps copies when the
+application that made them exits.
 
 Each helper is a module of the daemon that stays off until a drop-in file
 in /usr/share/regolith/rwm/conf.d, /etc/regolith/rwm/conf.d or

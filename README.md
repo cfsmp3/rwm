@@ -11,6 +11,7 @@ The scope is window-manager helpers for now. The project may grow into a more ge
 - `rwm daemon [--verbose]` runs the resident process for the window manager named by `I3SOCK` or `SWAYSOCK` (or, under i3, by the X root window). One daemon runs per window-manager socket; a second one exits at once. It exits when no module is enabled and when the window manager exits, and it survives an in-place i3 restart.
 - `rwm focus` asks the daemon to focus the previously focused window. It fails when no daemon with the `focus` module enabled serves the window manager.
 - `rwm gestures [--variable NAME=VALUE]... 'swipe:<fingers>:<direction>=<command>'...` hands touchpad swipe bindings to the daemon, whether it runs already or starts later.
+- `rwm hide-pointer [--variable NAME=VALUE]... [--timeout MS] [--when-typing VALUE] [--replaced-by PROGRAM]` hands the settings of the pointer hiding (i3) to the daemon, whether it runs already or starts later.
 - `rwm clipboard pick|delete|clear [ILIA-ARGS...]` and `rwm clipboard copy`, and `rwm emoji [ILIA-ARGS...]`: see [Clipboard history and emoji picker](#clipboard-history-and-emoji-picker).
 
 Start the daemon from the window-manager configuration, with `exec` so that no shell stays behind:
@@ -39,6 +40,9 @@ stay_in_workspace = false
 enabled = true
 
 [gestures]
+enabled = true
+
+[hide-pointer]
 enabled = true
 
 [clipboard]
@@ -73,6 +77,25 @@ exec_always --no-startup-id rwm gestures \
 ```
 
 The direction is the axis the fingers moved furthest along; cancelled swipes are ignored. Commands go to i3 over the daemon's IPC connection. The module takes the swipes only while at least one of them is bound to a command: until `rwm gestures` has run, it leaves them, and any other program that holds them, alone. Under sway the module stays off; sway has `bindgesture`.
+
+### hide-pointer (i3)
+
+Hides the pointer as soon as a key is pressed and when it has not been used for a while, as sway's `seat * hide_cursor <timeout>` and `hide_cursor when-typing enable` do. Moving the pointer, pressing a button or turning the wheel shows it again and starts the delay over; keys neither postpone nor hasten the idle hiding. The settings come from `rwm hide-pointer`, typically run from the i3 configuration with `exec_always` and the values of the sway session's Xresources:
+
+```
+set_from_resource $wm.hide_cursor.timout wm.hide_cursor.timout 5000
+set_from_resource $wm.hide_cursor.timeout wm.hide_cursor.timeout $wm.hide_cursor.timout
+set_from_resource $wm.hide_cursor.show_when_typing wm.hide_cursor.show_when_typing enable
+# i3 doesn't expand $wm.hide_cursor.timout inside a default, so rwm does it.
+exec_always --no-startup-id rwm hide-pointer \
+    --variable 'wm.hide_cursor.timout=$wm.hide_cursor.timout' \
+    --timeout '$wm.hide_cursor.timeout' \
+    --when-typing '$wm.hide_cursor.show_when_typing'
+```
+
+The values follow sway's rules: `--timeout` is in milliseconds (5000 by default), `0` never hides an idle pointer, values under 100 mean 100, and anything that is not an integer turns the idle hiding off; `--when-typing` takes sway's words for on (`1`, `yes`, `on`, `true`, `enable`, `enabled`, `active`, in any case) and is on by default. With `--replaced-by PROGRAM` (any value but empty or `true`), another pointer hider runs and the module hides nothing. `--variable NAME=VALUE` replaces `$NAME` in the other values, as for `rwm gestures`. Until `rwm hide-pointer` has run, the defaults apply.
+
+The module works on the daemon's X connection: XInput 2 raw key, button and motion events on the root window, which arrive whatever window has the focus and whatever is grabbed, and XFixes `HideCursor` over the root window. It doesn't move the pointer or change the focus, and the pointer comes back when the module is switched off or the daemon exits. It needs XFixes 4.0 and XInput 2.1. Under sway the module stays off; sway has `hide_cursor`.
 
 ### clipboard (i3 and sway)
 

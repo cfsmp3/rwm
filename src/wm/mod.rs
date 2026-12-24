@@ -7,6 +7,7 @@ pub mod daemon;
 pub mod edid;
 pub mod focus;
 pub mod gestures;
+pub mod hide_pointer;
 pub mod ipc;
 pub mod runtime;
 pub mod tree;

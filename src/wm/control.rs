@@ -28,6 +28,8 @@ pub enum Request {
     Focus,
     /// New swipe bindings are in the gestures file (`rwm gestures`).
     Gestures,
+    /// New pointer-hiding settings are in their file (`rwm hide-pointer`).
+    HidePointer,
     /// Content to put on the clipboard (`rwm clipboard`, `rwm emoji`).
     Clipboard(Content),
 }
@@ -45,6 +47,7 @@ impl Request {
         match self {
             Request::Focus => "focus".into(),
             Request::Gestures => "gestures".into(),
+            Request::HidePointer => "hide-pointer".into(),
             Request::Clipboard(content) => {
                 format!("clipboard {} {}", content.kind.suffix(), content.data.len())
             }
@@ -64,6 +67,7 @@ impl Line {
         match line.trim_end_matches(['\r', '\n']) {
             "focus" => Some(Line::Request(Request::Focus)),
             "gestures" => Some(Line::Request(Request::Gestures)),
+            "hide-pointer" => Some(Line::Request(Request::HidePointer)),
             other => {
                 let mut words = other.strip_prefix("clipboard ")?.split(' ');
                 let kind = Kind::from_suffix(words.next()?)?;
@@ -215,6 +219,11 @@ mod tests {
             Line::parse("gestures\r\n"),
             Some(Line::Request(Request::Gestures))
         );
+        assert_eq!(
+            Line::parse("hide-pointer\n"),
+            Some(Line::Request(Request::HidePointer))
+        );
+        assert_eq!(Request::HidePointer.line(), "hide-pointer");
         assert_eq!(Line::parse("restart\n"), None);
         assert_eq!(
             Line::parse("clipboard png 12\n"),

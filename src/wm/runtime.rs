@@ -4,9 +4,10 @@
 //! `$XDG_RUNTIME_DIR/rwm/`, named after the window manager's socket so that
 //! daemons serving different window-manager instances never meet:
 //! `<key>.lock` keeps one daemon per socket, `<key>.sock` is its control
-//! socket and `<key>.gestures` holds the swipe bindings `rwm gestures` handed
-//! over. The focus module's `swap_focus.pid` sits in `$XDG_RUNTIME_DIR` itself,
-//! where existing configurations look for it.
+//! socket, `<key>.gestures` holds the swipe bindings `rwm gestures` handed
+//! over and `<key>.hide-pointer` the settings `rwm hide-pointer` handed
+//! over. The focus module's `swap_focus.pid` sits in `$XDG_RUNTIME_DIR`
+//! itself, where existing configurations look for it.
 
 use std::fs::File;
 use std::io;
@@ -72,6 +73,10 @@ impl Instance {
 
     pub fn gestures_file(&self) -> PathBuf {
         self.path("gestures")
+    }
+
+    pub fn hide_pointer_file(&self) -> PathBuf {
+        self.path("hide-pointer")
     }
 
     /// Takes the daemon lock; `None` when another daemon holds it.

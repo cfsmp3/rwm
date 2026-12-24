@@ -31,6 +31,7 @@ use super::config::{self, Config};
 use super::control::{self, Request};
 use super::focus::{self, Focus, Link, Trigger};
 use super::gestures::Gestures;
+use super::hide_pointer::HidePointer;
 use super::ipc::{self, CommandClient, Event, EventStream};
 use super::runtime::{self, Instance};
 use super::workspace_memory::WorkspaceMemory;
@@ -67,6 +68,7 @@ reload:
   [focus]             enabled, stay_in_workspace
   [workspace-memory]  enabled (i3 only)
   [gestures]          enabled (i3 only)
+  [hide-pointer]      enabled (i3 only)
   [clipboard]         enabled, history_size
 
 Options:
@@ -259,6 +261,7 @@ struct Daemon {
     focus: Option<Focus>,
     workspace_memory: Option<WorkspaceMemory>,
     gestures: Option<Gestures>,
+    hide_pointer: Option<HidePointer>,
     clipboard: Option<Clipboard>,
     /// When the clipboard module last started over after its Wayland
     /// connection ended.
@@ -303,7 +306,10 @@ impl Daemon {
     fn any_module_on(&self) -> bool {
         self.config.focus.enabled
             || self.config.clipboard.enabled
-            || (self.wm == Wm::I3 && (self.config.workspace_memory || self.config.gestures))
+            || (self.wm == Wm::I3
+                && (self.config.workspace_memory
+                    || self.config.gestures
+                    || self.config.hide_pointer))
     }
 
     /// Whether the modules switched on need the X connection.
@@ -311,6 +317,7 @@ impl Daemon {
         self.wm == Wm::I3
             && (self.config.workspace_memory
                 || self.config.gestures
+                || self.config.hide_pointer
                 || self.config.clipboard.enabled)
     }
 
@@ -321,14 +328,12 @@ impl Daemon {
     }
 
     /// Opens the X connection if a module wants it and it is not open (or
-    /// has failed), and starts the gestures and clipboard modules on it if
-    /// they are on: the gesture grab and the clipboard selection live and die
-    /// with the connection.
+    /// has failed), and starts the gestures, hide-pointer and clipboard
+    /// modules on it if they are on: the gesture grab, the hidden pointer and
+    /// the clipboard selection live and die with the connection.
     fn ensure_x(&mut self) {
         if self.x.as_ref().is_some_and(XConnection::is_broken) {
-            self.x = None;
-            self.gestures = None;
-            self.clipboard = None;
+            self.drop_x();
         }
         if self.x.is_none() {
             match XConnection::open() {
@@ -342,6 +347,12 @@ impl Daemon {
                 log::info!(target: "gestures", "on");
             }
         }
+        if self.wm == Wm::I3 && self.config.hide_pointer && self.hide_pointer.is_none() {
+            if let Some(x) = &self.x {
+                self.hide_pointer = Some(HidePointer::start(x, &self.instance));
+                log::info!(target: "hide-pointer", "on");
+            }
+        }
         if self.wm == Wm::I3 && self.config.clipboard.enabled && self.clipboard.is_none() {
             if let Some(x) = &self.x {
                 self.clipboard = Clipboard::start_x11(x, self.config.clipboard.history_size);
@@ -350,6 +361,14 @@ impl Daemon {
                 }
             }
         }
+    }
+
+    /// Forgets the X connection and the modules that live on it.
+    fn drop_x(&mut self) {
+        self.x = None;
+        self.gestures = None;
+        self.hide_pointer = None;
+        self.clipboard = None;
     }
 
     /// Switches modules on and off to match `config`.
@@ -362,9 +381,16 @@ impl Daemon {
             if config.gestures && !previous.gestures {
                 log::warn!(target: "gestures", "not available under sway; it stays off");
             }
+            // Not a warning: a package that switches it on for i3 may be
+            // installed next to the sway session, which hides the pointer
+            // itself (seat hide_cursor).
+            if config.hide_pointer && !previous.hide_pointer {
+                log::info!(target: "hide-pointer", "i3 only; sway has seat hide_cursor");
+            }
         }
         let want_memory = self.wm == Wm::I3 && config.workspace_memory;
         let want_gestures = self.wm == Wm::I3 && config.gestures;
+        let want_hide_pointer = self.wm == Wm::I3 && config.hide_pointer;
 
         match (&self.focus, config.focus.enabled) {
             (None, true) => {
@@ -420,6 +446,16 @@ impl Daemon {
             (module, _) => self.gestures = module,
         }
 
+        // ensure_x() has started the hide-pointer module if it is on.
+        match (self.hide_pointer.take(), want_hide_pointer) {
+            (None, true) => log::warn!(target: "hide-pointer", "no X connection; nothing hidden"),
+            (Some(module), false) => {
+                module.stop(self.x.as_ref());
+                log::info!(target: "hide-pointer", "off");
+            }
+            (module, _) => self.hide_pointer = module,
+        }
+
         // Under i3, ensure_x() has started the clipboard module if it is on
         // and the X connection is open.
         let history_size = config.clipboard.history_size;
@@ -463,17 +499,18 @@ impl Daemon {
                     run_gesture_command(self.client.as_ref(), command);
                 }
             }
+            if let Some(hide_pointer) = &mut self.hide_pointer {
+                hide_pointer.on_event(x, &event);
+            }
             if let Some(clipboard) = &mut self.clipboard {
                 clipboard.on_x_event(x, &event);
             }
         }
         if x.is_broken() {
-            // The grab and the clipboard went with the connection: start
-            // over on a new one.
-            self.x = None;
-            self.gestures = None;
-            self.clipboard = None;
-            // ensure_x() starts the gestures and clipboard modules again.
+            // The grab, the hidden pointer and the clipboard went with the
+            // connection: start over on a new one.
+            self.drop_x();
+            // ensure_x() starts the modules on it again.
             if self.wants_x() {
                 self.ensure_x();
             }
@@ -577,6 +614,15 @@ impl Daemon {
             gestures.reload_bindings(x);
         }
         // Otherwise the bindings wait in their file until the module is
+        // switched on.
+    }
+
+    /// `rwm hide-pointer` handed over new settings.
+    fn on_new_hide_pointer_settings(&mut self) {
+        if let (Some(module), Some(x)) = (&mut self.hide_pointer, &self.x) {
+            module.reload_settings(x);
+        }
+        // Otherwise the settings wait in their file until the module is
         // switched on.
     }
 
@@ -711,6 +757,7 @@ async fn run() -> u8 {
     });
     let (requests, mut pending) = mpsc::unbounded_channel::<control::Pending>();
     let (new_bindings, mut bindings_ready) = mpsc::unbounded_channel();
+    let (new_hide_pointer, mut hide_pointer_ready) = mpsc::unbounded_channel();
     let (hand_overs, mut handed_over) = mpsc::unbounded_channel();
     let slot = presses.clone();
     tokio::task::spawn_local(async move {
@@ -721,6 +768,11 @@ async fn run() -> u8 {
                 Request::Gestures => {
                     // The bindings are in their file already.
                     let _ = new_bindings.send(());
+                    Ok(())
+                }
+                Request::HidePointer => {
+                    // The settings are in their file already.
+                    let _ = new_hide_pointer.send(());
                     Ok(())
                 }
                 Request::Clipboard(content) => {
@@ -784,6 +836,7 @@ async fn run() -> u8 {
         focus: None,
         workspace_memory: None,
         gestures: None,
+        hide_pointer: None,
         clipboard: None,
         clipboard_restarted: None,
         x: None,
@@ -812,6 +865,7 @@ async fn run() -> u8 {
             }
         }
         let gestures_deadline = daemon.gestures.as_ref().and_then(Gestures::deadline);
+        let hide_pointer_deadline = daemon.hide_pointer.as_ref().and_then(HidePointer::deadline);
         let clipboard_deadline = daemon.clipboard.as_ref().and_then(Clipboard::deadline);
         // One value per loop turn, consumed at once: boxing the event would
         // only add an allocation per event.
@@ -821,9 +875,11 @@ async fn run() -> u8 {
             Lost(Lost),
             X,
             NewBindings,
+            NewHidePointerSettings,
             HandOver(Content, oneshot::Sender<control::Reply>),
             Terminate(&'static str),
             GesturesDeadline,
+            HidePointerDeadline,
             ClipboardDeadline,
             ClipboardStopped,
             Reconnect(Step),
@@ -836,11 +892,13 @@ async fn run() -> u8 {
             () = commands_closed(daemon.client.as_deref()) => Input::Lost(Lost::Commands),
             () = x_readable(daemon.x.as_ref()) => Input::X,
             Some(()) = bindings_ready.recv() => Input::NewBindings,
+            Some(()) = hide_pointer_ready.recv() => Input::NewHidePointerSettings,
             Some((content, reply)) = handed_over.recv() => Input::HandOver(content, reply),
             _ = term_signal.recv() => Input::Terminate("SIGTERM"),
             _ = int_signal.recv() => Input::Terminate("SIGINT"),
             _ = hup_signal.recv() => Input::Terminate("SIGHUP"),
             () = sleep_until(gestures_deadline) => Input::GesturesDeadline,
+            () = sleep_until(hide_pointer_deadline) => Input::HidePointerDeadline,
             () = sleep_until(clipboard_deadline) => Input::ClipboardDeadline,
             () = clipboard_stopped(daemon.clipboard.as_mut()) => Input::ClipboardStopped,
             step = reconnect_step(&mut reconnect) => Input::Reconnect(step),
@@ -860,6 +918,7 @@ async fn run() -> u8 {
             }
             Input::X => {}
             Input::NewBindings => daemon.on_new_bindings(),
+            Input::NewHidePointerSettings => daemon.on_new_hide_pointer_settings(),
             Input::HandOver(content, reply) => daemon.on_hand_over(content, reply),
             Input::Terminate(name) => {
                 log::info!(target: LOG, "{name}; exiting");
@@ -868,6 +927,11 @@ async fn run() -> u8 {
             Input::GesturesDeadline => {
                 if let (Some(gestures), Some(x)) = (&mut daemon.gestures, &daemon.x) {
                     gestures.on_deadline(x);
+                }
+            }
+            Input::HidePointerDeadline => {
+                if let (Some(module), Some(x)) = (&mut daemon.hide_pointer, &daemon.x) {
+                    module.on_deadline(x);
                 }
             }
             Input::ClipboardDeadline => {

@@ -23,6 +23,9 @@
 //! [gestures]
 //! enabled = true
 //!
+//! [hide-pointer]
+//! enabled = true
+//!
 //! [clipboard]
 //! enabled = true
 //! history_size = 100
@@ -41,13 +44,20 @@ const LOG: &str = "config";
 pub const SYSTEM_DIRS: &[&str] = &["/usr/share/regolith/rwm/conf.d", "/etc/regolith/rwm/conf.d"];
 const USER_DIR: &str = "regolith/rwm/conf.d";
 /// The module tables.
-const MODULES: &[&str] = &["focus", "workspace-memory", "gestures", "clipboard"];
+const MODULES: &[&str] = &[
+    "focus",
+    "workspace-memory",
+    "gestures",
+    "hide-pointer",
+    "clipboard",
+];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
     pub focus: FocusConfig,
     pub workspace_memory: bool,
     pub gestures: bool,
+    pub hide_pointer: bool,
     pub clipboard: ClipboardConfig,
 }
 
@@ -129,7 +139,11 @@ impl Config {
 
     /// Whether any module is switched on, whichever window manager runs.
     pub fn any_enabled(&self) -> bool {
-        self.focus.enabled || self.workspace_memory || self.gestures || self.clipboard.enabled
+        self.focus.enabled
+            || self.workspace_memory
+            || self.gestures
+            || self.hide_pointer
+            || self.clipboard.enabled
     }
 
     /// Applies one file's contents; problems are logged with its path.
@@ -171,6 +185,7 @@ impl Config {
                     ("focus", "stay_in_workspace") => &mut self.focus.stay_in_workspace,
                     ("workspace-memory", "enabled") => &mut self.workspace_memory,
                     ("gestures", "enabled") => &mut self.gestures,
+                    ("hide-pointer", "enabled") => &mut self.hide_pointer,
                     ("clipboard", "enabled") => &mut self.clipboard.enabled,
                     _ => {
                         log::warn!(target: LOG, "{file}: unknown key '{key}' in [{name}]; ignored");
@@ -269,10 +284,11 @@ mod tests {
         let mut config = off.clone();
         config.focus.stay_in_workspace = true;
         assert!(!config.any_enabled());
-        let switches: [fn(&mut Config); 4] = [
+        let switches: [fn(&mut Config); 5] = [
             |config| config.focus.enabled = true,
             |config| config.workspace_memory = true,
             |config| config.gestures = true,
+            |config| config.hide_pointer = true,
             |config| config.clipboard.enabled = true,
         ];
         for set in switches {
@@ -311,6 +327,7 @@ mod tests {
                 },
                 workspace_memory: true,
                 gestures: false,
+                hide_pointer: false,
                 clipboard: ClipboardConfig::default(),
             }
         );
@@ -381,6 +398,21 @@ mod tests {
         assert!(config.focus.enabled);
         assert!(config.workspace_memory);
         assert!(!config.gestures);
+    }
+
+    #[test]
+    fn the_hide_pointer_table() {
+        let scratch = Scratch::new("hide-pointer");
+        let dir = scratch.layer(
+            "conf.d",
+            &[
+                ("86_unclutter.toml", "[hide-pointer]\nenabled = true\n"),
+                ("90-bad.toml", "[hide-pointer]\ntimeout = 3000\n"),
+            ],
+        );
+        let config = Config::load_from(&[dir]);
+        assert!(config.hide_pointer);
+        assert!(config.any_enabled());
     }
 
     #[test]

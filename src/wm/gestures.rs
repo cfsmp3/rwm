@@ -217,12 +217,12 @@ fn parse_args(args: &[String]) -> Result<Bindings, String> {
     Ok(bindings)
 }
 
-fn not_a_variable(value: &str) -> String {
+pub(super) fn not_a_variable(value: &str) -> String {
     format!("not a variable: {} (expected NAME=VALUE)", py_repr(value))
 }
 
 /// Replaces `$NAME` with its value, longest names first (as i3 and sway do).
-fn expand(command: &str, variables: &[(String, String)]) -> String {
+pub(super) fn expand(command: &str, variables: &[(String, String)]) -> String {
     let mut order: Vec<&(String, String)> = variables.iter().collect();
     order.sort_by_key(|(name, _)| std::cmp::Reverse(name.chars().count()));
     let mut command = command.to_string();
